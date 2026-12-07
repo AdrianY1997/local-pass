@@ -30,4 +30,5 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 
 - PR [#2](https://github.com/AdrianY1997/local-pass/pull/2), rama `hardening/zip-gateway-validation`.
 - Añade 10 pruebas y endurecimiento del parser Host / lectura ZIP.
-- No registrar como aprobado hasta CI verde y ejecución local en WSL2.
+- GitHub Actions en PR #2: formato, check, 17/17 tests, Clippy, build y smoke HTTP aprobados.
+- Validación local WSL2 de la rama de hardening pendiente; mantener PR #2 en borrador hasta recibir evidencia.
