@@ -22,9 +22,10 @@ Objetivo: PaaS propia, con núcleo en Rust, primero en WSL2 y después Linux ded
 
 ## Pendientes inmediatos
 
-- Completado en WSL2: compilación inicial, Cargo.lock versionado y smoke inicial. Repetir validación tras cada modificación.
-- Ejecutar smoke y verificar reinicio; añadir pruebas automatizadas de traversal, enlaces, archivos sobredimensionados, corrupción y concurrencia.
-- Workflow de CI añadido; esperar primera ejecución verde. Añadir cobertura ZIP/gateway, recuperación, fsync, cuotas, GC y logs estructurados.
+- Validado en WSL2 y GitHub Actions: 17/17 pruebas, formato, check, Clippy, smoke de despliegue/historial/rechazo/auth/rollback y Host del gateway. Evidencia en `docs/VALIDATION_LOG.md`.
+- Siguiente prioridad: GAP-004, durabilidad y recuperación tras caída (fsync ordenado, lock de proceso y limpieza/validación de staging al arrancar).
+- GAP-012: estrés de ZIP grandes y comportamiento de entradas duplicadas.
+- Después: cuotas/retención/GC (GAP-005), modularización y tracing (GAP-007), servicio systemd (GAP-010), catálogo/SQLite (GAP-011).
 - No publicar este prototipo en Internet.
 
 ## Seguimiento
