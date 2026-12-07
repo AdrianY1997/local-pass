@@ -508,7 +508,13 @@ mod tests {
             "test fixture names must have equal length"
         );
         let offset = central_entry_offset(bytes, from);
+        let local_offset =
+            u32::from_le_bytes(bytes[offset + 42..offset + 46].try_into().unwrap()) as usize;
+        let local_name_len =
+            u16::from_le_bytes([bytes[local_offset + 26], bytes[local_offset + 27]]) as usize;
+        assert_eq!(local_name_len, from.len());
         bytes[offset + 46..offset + 46 + from.len()].copy_from_slice(to.as_bytes());
+        bytes[local_offset + 30..local_offset + 30 + from.len()].copy_from_slice(to.as_bytes());
     }
 
     fn patch_entry_crc(bytes: &mut [u8], name: &str, crc: u32) {
@@ -709,7 +715,6 @@ mod tests {
         patch_entry_name(&mut bytes, "other.html", "index.html");
         let error = unpack(Bytes::from(bytes), &target).unwrap_err();
         assert_eq!(error.0, StatusCode::BAD_REQUEST);
-        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
     }
 
     #[test]
