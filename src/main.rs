@@ -502,7 +502,11 @@ mod tests {
     }
 
     fn patch_entry_name(bytes: &mut [u8], from: &str, to: &str) {
-        assert_eq!(from.len(), to.len(), "test fixture names must have equal length");
+        assert_eq!(
+            from.len(),
+            to.len(),
+            "test fixture names must have equal length"
+        );
         let offset = central_entry_offset(bytes, from);
         bytes[offset + 46..offset + 46 + from.len()].copy_from_slice(to.as_bytes());
     }
