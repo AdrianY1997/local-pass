@@ -3,3 +3,6 @@
 /.env
 /.paas-token
 *.zip
+/apps/dashboard/node_modules/
+/apps/dashboard/dist/
+/apps/dashboard/.env

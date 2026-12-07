@@ -13,7 +13,7 @@ Estados: PENDIENTE, IMPLEMENTADO / VALIDACIÓN PENDIENTE, CERRADO (evidencia reg
 | GAP-005 | Alta | Sin cuotas acumuladas, retención ni GC | PENDIENTE | Límites por sitio/host, reserva de disco y GC que preserve releases en uso. |
 | GAP-006 | Alta | Cobertura ZIP y gateway insuficiente | PENDIENTE | Traversal, enlaces, duplicados, límites, CRC, HTTP, paths y cabeceras; pruebas de regresión y archivos grandes. |
 | GAP-007 | Media | Monolito sin módulos, configuración ni logs estructurados | PENDIENTE | Separar dominio, storage, API, gateway y servidor; configuración TOML; tracing sin secretos. |
-| GAP-008 | Media | Sin CI reproducible | IMPLEMENTADO / EJECUCIÓN PENDIENTE | Workflow Cargo fmt/check/test/clippy y smoke HTTP en GitHub Actions; falta observar una ejecución verde. Reinicio y persistencia de datos quedan en GAP-004/010. |
+| GAP-008 | Media | Sin CI reproducible | IMPLEMENTADO / PRIMERA EJECUCIÓN FALLIDA | Workflow Cargo fmt/check/test/clippy y smoke HTTP añadido. La primera ejecución falló en Check formatting; check/test/clippy/smoke quedaron omitidos. Corregir y registrar una ejecución verde. Reinicio y persistencia de datos quedan en GAP-004/010. |
 | GAP-009 | Alta | Seguridad local y de red incompleta | PENDIENTE | Timeouts, comparación de token, Host/DNS rebinding, separación de orígenes/cookies, TLS, rate limits, permisos y threat model. |
 | GAP-010 | Media | Sin servicio systemd y pruebas de recuperación | PENDIENTE | Unidad con usuario dedicado, secretos fuera del repositorio, arranque/parada/reinicio y smoke con datos persistentes. |
 | GAP-011 | Media | Sin catálogo global ni metadatos | PENDIENTE | Contrato de API versionado, SQLite, migraciones y compatibilidad frontend. |
@@ -25,4 +25,5 @@ Estados: PENDIENTE, IMPLEMENTADO / VALIDACIÓN PENDIENTE, CERRADO (evidencia reg
 - Primer lote validado por el operador en Ubuntu-PaaS: cargo check --locked OK, cargo test --locked 7/7, cargo clippy --locked --all-targets --all-features OK. `cargo fmt --all` ejecutado. Smoke del lote nuevo y reinicio aún pendientes.
 - El límite de cuatro es provisional y limita solicitudes administrativas, no conexiones TCP, tiempo de petición ni almacenamiento total. Una única instancia debe poseer el directorio de datos.
 - No exponer a Internet. El gateway aloja HTML/JS no confiable; no guardar secretos en dominios de apps ni otorgar privilegios a builds.
+- Frontend: prototipo independiente en apps/dashboard, rama feat/dashboard-prototype. No añade rutas ni dependencias Rust; CI frontend y validación manual contra API real pendientes.
 

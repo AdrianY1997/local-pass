@@ -11,7 +11,7 @@ Diseñado para Linux/WSL2 y pruebas locales de un solo administrador.
 - Activación por reemplazo atómico del puntero `current` en el sistema de archivos Linux.
 - Token de administrador, límites de ZIP (32 MiB comprimidos, 128 MiB expandidos, 5000 entradas), validación de rutas y rechazo de enlaces simbólicos.
 - **Base v0.1 validada en Ubuntu-PaaS/WSL2:** el operador reportó `cargo check`, 2 pruebas unitarias y `scripts/smoke.sh` correctos el 7 de diciembre de 2026. El endurecimiento posterior requiere volver a ejecutar las pruebas; consultar `docs/GAPS.md`.
-- **No apto para Internet:** HTTP sin TLS, sin cuotas acumuladas, backups, autenticación multiusuario, rate limits ni endurecimiento de producción. No ejecuta builds ni código de los ZIP. No hay Docker, GitHub, SSR ni dashboard todavía. No soporta fallback SPA, URLs de versiones públicas ni deploy previews aún.
+- **No apto para Internet:** HTTP sin TLS, sin cuotas acumuladas, backups, autenticación multiusuario, rate limits ni endurecimiento de producción. No ejecuta builds ni código de los ZIP. No hay Docker, GitHub App ni SSR en el backend. Existe un dashboard React experimental separado en apps/dashboard/. No soporta fallback SPA, URLs de versiones públicas ni deploy previews aún.
 
 ## WSL2 (Ubuntu)
 
@@ -76,6 +76,10 @@ data/<site>/current
 
 La activación cambia el puntero de forma atómica por petición, no por sesión de navegador. No se garantiza durabilidad ante un corte eléctrico (falta fsync), ni coherencia entre peticiones sucesivas durante el cambio de versión. No se borran versiones; monitoriza el espacio usado. El historial devuelve UUID ordenados lexicográficamente, no por fecha. El endurecimiento serializa operaciones administrativas de almacenamiento dentro de un único proceso, limita a cuatro las solicitudes administrativas admitidas simultáneamente (503 si se satura) y autentica antes de extraer el cuerpo. Aún gana la última activación efectiva; no hay garantía de orden de llegada ni protección multiproceso. El gateway sigue sirviendo versiones inmutables. Para conservar el estado, copia `data/` con el servicio detenido. `.paas-token` es un secreto, no lo publiques en Git.
 
+## Dashboard experimental
+
+El prototipo frontend vive en `apps/dashboard/`. Requiere Node.js 20.19+ y el backend en ejecución. Consulta `apps/dashboard/README.md` para instalar dependencias, iniciar Vite en `127.0.0.1:5173` y ejecutar typecheck, lint, tests y build. El proxy local `/api` reenvía a `127.0.0.1:8080`; no habilites CORS abierto ni expongas el dashboard a Internet. El token se introduce en la interfaz y permanece solo en memoria.
+
 ## Próximo paso
 
-Consultar `docs/ROADMAP.md`. Mantener documentación, decisiones y estado de cada fase en el repositorio desde el primer commit.
+Consultar `docs/ROADMAP.md`, `docs/HANDOFF.md` y `docs/FRONTEND_IMPLEMENTATION.md`. Mantener documentación, decisiones y estado de cada fase en el repositorio.

@@ -8,12 +8,14 @@ Repositorio: AdrianY1997/local-pass, rama main. Nombre del producto provisional:
 - Datos de desarrollo: /opt/local-paas/deployments (si se exporta PAAS_DATA_DIR).
 - Token: /opt/local-paas/secrets/api-token (nunca publicar ni copiar al repo).
 - API loopback 8080; gateway loopback 8081.
-- Frontend: docs/FRONTEND_DESIGN.md, especialista externo. Mantener contratos v0.1 y coordinar cambios.
+- Diseño frontend: docs/FRONTEND_DESIGN.md. Prototipo React/TS en apps/dashboard/, rama feat/dashboard-prototype; no modificar contratos v0.1 ni Rust sin coordinación.
 - Endurecimiento inicial validado por el operador: cargo check --locked OK, 7/7 pruebas, clippy OK y fmt ejecutado. Smoke del lote y reinicio todavía pendientes. No etiquetar v0.2.0.
 
 ## Estado actual
 
-Primer lote aborda GAP-001 a GAP-003: middleware de auth/admisión, mutex de storage en proceso, cleanup de release no activada. El operador confirmó 7/7 tests y check/clippy/fmt. Añade cabecera nosniff. Workflow CI en `.github/workflows/ci.yml`; esperar su primera ejecución. No se han añadido dependencias ni modificado Cargo.lock, puertos, rutas ni JSON.
+Primer lote aborda GAP-001 a GAP-003: middleware de auth/admisión, mutex de storage en proceso, cleanup de release no activada. El operador confirmó 7/7 tests y check/clippy/fmt. Añade cabecera nosniff. Workflow Rust CI en `.github/workflows/ci.yml`; la primera ejecución del commit 2560ce5 falló en Check formatting, por lo que check/test/clippy/smoke fueron omitidos. No se modificaron Cargo.lock, puertos, rutas ni JSON.
+
+Prototipo de dashboard en `feat/dashboard-prototype`: React/TS/Vite en apps/dashboard, con conexión v0.1, historial, ZIP, rollback, estados de error y pantallas futuras etiquetadas. Añade CI frontend en `.github/workflows/dashboard.yml`. Validación automática y pruebas manuales WSL2 pendientes; no se ha fusionado a main.
 
 ## Validar en WSL2
 
@@ -34,10 +36,11 @@ Otra terminal: exportar el mismo token, ejecutar `bash scripts/smoke.sh`. Despu�
 
 ## Próximo lote
 
-1. Ejecutar smoke y prueba manual de reinicio/persistencia en WSL2; revisar primera ejecución de GitHub Actions.
-2. GAP-006: ampliar pruebas de ZIP/gateway (symlink, duplicados, tamaño, CRC, path, cabeceras).
-3. GAP-004/010: fsync, recuperación de staging, lock de proceso y servicio systemd.
-4. GAP-009: threat model, validación Host, límites de tiempo, secretos y seguridad de red.
-5. GAP-007: modularización/configuración/tracing; después GAP-011 SQLite y contrato frontend.
+1. Corregir formato Rust y conseguir CI verde; ejecutar smoke y prueba manual de reinicio/persistencia en WSL2.
+2. Validar el dashboard en su rama: npm install, typecheck, lint, tests, build y pruebas manuales contra API real.
+3. GAP-006: ampliar pruebas de ZIP/gateway (symlink, duplicados, tamaño, CRC, path, cabeceras).
+4. GAP-004/010: fsync, recuperación de staging, lock de proceso y servicio systemd.
+5. GAP-009: threat model, validación Host, límites de tiempo, secretos y seguridad de red.
+6. GAP-007: modularización/configuración/tracing; después GAP-011 SQLite y contrato frontend.
 
 Consultar ROADMAP.md y GAPS.md antes de modificar el alcance.
