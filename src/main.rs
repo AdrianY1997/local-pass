@@ -393,7 +393,7 @@ mod tests {
     }
 
     fn request(method: Method, uri: &str, body: Body, auth: bool) -> Request {
-        let mut builder = Request::builder().method(method).uri(uri);
+        let mut builder = axum::http::Request::builder().method(method).uri(uri);
         if auth {
             builder = builder.header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
         }
