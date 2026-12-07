@@ -76,18 +76,17 @@ fn authorized(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
     }
 }
 // Authenticate and admit requests before Axum extracts the potentially large body.
-async fn admin_guard(
-    State(state): State<AppState>,
-    mut request: Request,
-    next: Next,
-) -> Response {
+async fn admin_guard(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
     if let Err(error) = authorized(&state, request.headers()) {
         return error.into_response();
     }
     let permit = match state.admission.clone().try_acquire_owned() {
         Ok(permit) => Arc::new(permit),
         Err(_) => {
-            return (StatusCode::SERVICE_UNAVAILABLE, "administrative capacity reached")
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "administrative capacity reached",
+            )
                 .into_response();
         }
     };
@@ -430,7 +429,12 @@ mod tests {
         let api = api_router(state);
         let response = api
             .clone()
-            .oneshot(request(Method::GET, "/sites/demo/deployments", Body::empty(), true))
+            .oneshot(request(
+                Method::GET,
+                "/sites/demo/deployments",
+                Body::empty(),
+                true,
+            ))
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -447,20 +451,36 @@ mod tests {
         let state = test_state(&dir);
         let api = api_router(state);
         let uri = "/sites/demo/deployments";
-        let good = api.clone().oneshot(request(
-            Method::POST, uri, Body::from(archive(&[("index.html", "good")])), true
-        )).await.unwrap();
+        let good = api
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                uri,
+                Body::from(archive(&[("index.html", "good")])),
+                true,
+            ))
+            .await
+            .unwrap();
         assert_eq!(good.status(), StatusCode::OK);
         let site = dir.0.join("demo");
         let first = current(&site).unwrap();
-        let bad = api.oneshot(request(
-            Method::POST, uri, Body::from(archive(&[("index.html", "bad"), ("../escape", "bad")])), true
-        )).await.unwrap();
+        let bad = api
+            .oneshot(request(
+                Method::POST,
+                uri,
+                Body::from(archive(&[("index.html", "bad"), ("../escape", "bad")])),
+                true,
+            ))
+            .await
+            .unwrap();
         assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
         assert_eq!(current(&site).unwrap(), first);
         assert_eq!(fs::read_dir(site.join("releases")).unwrap().count(), 1);
-        assert!(!fs::read_dir(&site).unwrap().any(|entry|
-            entry.unwrap().file_name().to_string_lossy().starts_with(".staging-")));
+        assert!(!fs::read_dir(&site).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".staging-")));
     }
 
     #[tokio::test]
@@ -469,10 +489,16 @@ mod tests {
         let api = api_router(test_state(&dir));
         let uri = "/sites/demo/deployments";
         let first = api.clone().oneshot(request(
-            Method::POST, uri, Body::from(archive(&[("index.html", "first")])), true
+            Method::POST,
+            uri,
+            Body::from(archive(&[("index.html", "first")])),
+            true,
         ));
         let second = api.oneshot(request(
-            Method::POST, uri, Body::from(archive(&[("index.html", "second")])), true
+            Method::POST,
+            uri,
+            Body::from(archive(&[("index.html", "second")])),
+            true,
         ));
         let (first, second) = tokio::join!(first, second);
         assert_eq!(first.unwrap().status(), StatusCode::OK);
@@ -480,7 +506,8 @@ mod tests {
         let site = dir.0.join("demo");
         let releases = site.join("releases");
         assert_eq!(fs::read_dir(&releases).unwrap().count(), 2);
-        let active = fs::read_to_string(releases.join(current(&site).unwrap()).join("index.html")).unwrap();
+        let active =
+            fs::read_to_string(releases.join(current(&site).unwrap()).join("index.html")).unwrap();
         assert!(active == "first" || active == "second");
     }
 
@@ -491,9 +518,14 @@ mod tests {
         // A directory at the pointer path makes atomic replacement fail on Linux.
         fs::create_dir_all(site.join("current")).unwrap();
         let response = api_router(test_state(&dir))
-            .oneshot(request(Method::POST, "/sites/demo/deployments",
-                Body::from(archive(&[("index.html", "new")])), true))
-            .await.unwrap();
+            .oneshot(request(
+                Method::POST,
+                "/sites/demo/deployments",
+                Body::from(archive(&[("index.html", "new")])),
+                true,
+            ))
+            .await
+            .unwrap();
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(fs::read_dir(site.join("releases")).unwrap().count(), 0);
         assert!(site.join("current").is_dir());
