@@ -179,23 +179,33 @@ fn unpack(body: Bytes, target: &FsPath) -> Result<(), ApiError> {
 
         // Read ZIP data separately from disk writes so corrupt entry data/CRC
         // is reported as a client error rather than a storage failure.
-        let mut written = 0u64;
-        let mut buffer = [0u8; 16 * 1024];
-        loop {
-            let count = entry
-                .read(&mut buffer)
-                .map_err(|_| bad("invalid ZIP entry data"))?;
-            if count == 0 {
-                break;
+        let extraction = (|| -> Result<u64, ApiError> {
+            let mut written = 0u64;
+            let mut buffer = [0u8; 16 * 1024];
+            loop {
+                let count = entry
+                    .read(&mut buffer)
+                    .map_err(|_| bad("invalid ZIP entry data"))?;
+                if count == 0 {
+                    break;
+                }
+                let count = count as u64;
+                if count > remaining.saturating_sub(written) {
+                    return Err(bad("unpacked ZIP exceeds limit"));
+                }
+                out.write_all(&buffer[..count as usize]).map_err(internal)?;
+                written += count;
             }
-            let count = count as u64;
-            if count > remaining.saturating_sub(written) {
-                return Err(bad("unpacked ZIP exceeds limit"));
+            Ok(written)
+        })();
+        match extraction {
+            Ok(written) => total += written,
+            Err(error) => {
+                drop(out);
+                let _ = fs::remove_file(&path);
+                return Err(error);
             }
-            out.write_all(&buffer[..count as usize]).map_err(internal)?;
-            written += count;
         }
-        total += written;
     }
     if !target.join("index.html").is_file() {
         return Err(bad("index.html must be at the root of the ZIP"));
@@ -491,6 +501,12 @@ mod tests {
         bytes[offset + 38..offset + 42].copy_from_slice(&(mode << 16).to_le_bytes());
     }
 
+    fn patch_entry_name(bytes: &mut [u8], from: &str, to: &str) {
+        assert_eq!(from.len(), to.len(), "test fixture names must have equal length");
+        let offset = central_entry_offset(bytes, from);
+        bytes[offset + 46..offset + 46 + from.len()].copy_from_slice(to.as_bytes());
+    }
+
     fn patch_entry_crc(bytes: &mut [u8], name: &str, crc: u32) {
         let offset = central_entry_offset(bytes, name);
         bytes[offset + 16..offset + 20].copy_from_slice(&crc.to_le_bytes());
@@ -684,12 +700,12 @@ mod tests {
     fn unpack_rejects_duplicate_file_entries() {
         let dir = TestDir::new();
         let target = extracted_target(&dir);
-        let error = unpack(
-            archive(&[("index.html", "first"), ("index.html", "second")]),
-            &target,
-        )
-        .unwrap_err();
+        let mut bytes = archive_bytes(&[("index.html", "first"), ("other.html", "second")]);
+        // zip 2.x rejects duplicate names while parsing the central directory.
+        patch_entry_name(&mut bytes, "other.html", "index.html");
+        let error = unpack(Bytes::from(bytes), &target).unwrap_err();
         assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
     }
 
     #[test]
