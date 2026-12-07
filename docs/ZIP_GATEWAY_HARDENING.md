@@ -15,7 +15,7 @@ Estado: implementación propuesta en la rama `hardening/zip-gateway-validation`.
 
 1. ZIP no válido.
 2. `index.html` fuera de la raíz.
-3. Entradas de archivo duplicadas.
+3. Colisión entre un archivo y una ruta hija que requeriría tratarlo como directorio.
 4. Entrada symlink Unix.
 5. Archivo especial Unix.
 6. CRC central incorrecto (respuesta de cliente).
