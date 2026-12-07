@@ -377,6 +377,8 @@ input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in sr
 .confirm-summary-row:last-child { border-bottom: 0; }
 .confirm-summary-row > span { color: var(--subtle); font-size: 10px; }
 .confirm-summary-row strong, .confirm-summary-row code { overflow-wrap: anywhere; color: var(--text); font: 10px "JetBrains Mono", monospace; text-align: right; }
+.confirm-value { min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.confirm-value code { max-width: 100%; }
 .confirm-summary-row strong { font-family: "Inter", sans-serif; font-weight: 650; }
 .modal-description { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.65; }
 .rollback-comparison { display: grid; grid-template-columns: 1fr 30px 1fr; align-items: center; gap: 9px; padding: 15px; background: var(--surface-soft); border: 1px solid var(--border); border-radius: 8px; }

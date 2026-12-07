@@ -880,7 +880,7 @@ function DeployDialog({
           <div className="success-mark"><Check size={26} /></div>
           <div className="success-copy"><h3>El servidor confirmó la publicación.</h3><p>La respuesta incluye un nuevo identificador de versión y una URL.</p></div>
           <div className="confirm-summary">
-            <div className="confirm-summary-row"><span>Versión</span><code>{shortId(result.release, 12)}</code></div>
+            <div className="confirm-summary-row"><span>Versión</span><div className="confirm-value"><code>{result.release}</code><CopyButton value={result.release} label="Copiar UUID" /></div></div>
             <div className="confirm-summary-row"><span>URL</span><code>{result.url}</code></div>
           </div>
           <div className="modal-footer">
