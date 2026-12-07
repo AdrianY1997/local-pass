@@ -754,7 +754,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
-        let body = axum::body::to_bytes(response.into_body(), 1024).await.unwrap();
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
         assert_eq!(&body[..], b"gateway-ok");
     }
 
@@ -778,5 +780,4 @@ mod tests {
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "host: {host}");
         }
     }
-
 }
