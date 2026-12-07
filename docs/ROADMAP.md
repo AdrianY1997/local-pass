@@ -1,0 +1,28 @@
+# Hoja de ruta y decisiones iniciales
+
+Objetivo: PaaS propia, con núcleo en Rust, primero en WSL2 y después Linux dedicado. No construir un hipervisor ni un motor de contenedores desde cero.
+
+| Fase | Alcance | Criterio de cierre |
+| --- | --- | --- |
+| 0 | Hosting estático, API local, artefactos, rollback | `cargo test` y smoke test correctos en WSL2; persistencia tras reinicio |
+| 1 | SQLite/SQLx, migraciones, proyectos, estados, CLI Clap y panel básico | Metadatos persistentes, logs, CLI y UI usan la misma API |
+| 2 | GitHub App, webhooks HMAC, cola durable y builds aislados | Un push produce una versión; un build fallido conserva la anterior |
+| 3 | Runtime Docker/Podman (Bollard), health checks, gateway dinámico | Despliegue de backend y frontend; rollback de imagen; límites de CPU/RAM |
+| 4 | Dominios, TLS, previews, secretos, backups y monitorización | Instalación reproducible en servidor, restauración probada, rutas y certificados correctos |
+| 5 | Equipos, RBAC, cuotas, agentes de nodo, programación multi-host | Aislamiento verificado, autenticación y autorización por proyecto, scheduling y auditoría |
+
+## Decisiones
+
+- Rust + Axum + Tokio para API. Módulos primero; separar procesos al necesitar fronteras de confianza.
+- SQLite inicial; PostgreSQL si concurrencia/operación multinodo lo justifican. En 0.1 solo filesystem para validar el flujo.
+- Usar BuildKit y Docker/Podman para ejecución de aplicaciones, no ejecutar comandos de repositorios directamente en el host. Workers aislados, sin socket Docker en builds, sin montaje del host ni secretos de producción en PR no confiables. El acceso al daemon equivale a privilegios elevados según su configuración.
+- Gateway estático con tower-http; evaluar Pingora o proxy maduro para tráfico dinámico y TLS. Caddy/ACME puede ser una integración de transición; no diseñar TLS propio.
+- Guardar artefactos e imágenes como versiones inmutables; desplegar antes de mover tráfico, comprobar health checks y conservar una versión anterior.
+- WSL2 es entorno de desarrollo, no servicio 24/7. Para producción considerar conectividad (CGNAT, IP pública o túnel), DNS, firewall, discos, energía, actualizaciones y recuperación.
+
+## Pendientes inmediatos
+
+- Compilar y generar Cargo.lock, versionarlo para reproducibilidad.
+- Ejecutar smoke y verificar reinicio; añadir pruebas automatizadas de traversal, enlaces, archivos sobredimensionados, corrupción y concurrencia.
+- Añadir manejo de errores/logs estructurados, cuotas, GC y fsync; añadir pruebas de integración a CI.
+- No publicar este prototipo en Internet.
