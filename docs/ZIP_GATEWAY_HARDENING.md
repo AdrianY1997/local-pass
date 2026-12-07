@@ -1,6 +1,6 @@
 # ZIP y gateway — endurecimiento
 
-Estado: implementación propuesta en la rama `hardening/zip-gateway-validation`. No considerar cerrada hasta que CI y WSL2 pasen.
+Estado: CI de GitHub Actions aprobada en la rama `hardening/zip-gateway-validation`; validación manual en WSL2 pendiente.
 
 ## Cambios
 
@@ -24,7 +24,7 @@ Estado: implementación propuesta en la rama `hardening/zip-gateway-validation`.
 9. Host local exacto servido correctamente.
 10. Host ambiguo, userinfo, puerto inesperado o puerto malformado rechazados.
 
-La suite previa mantiene las pruebas de traversal, autenticación temprana, concurrencia, activación fallida y rollback.
+La suite previa mantiene las pruebas de traversal, autenticación temprana, concurrencia, activación fallida y rollback. Total esperado: 17 pruebas (7 previas + 10 nuevas).
 
 ## Validación requerida en WSL2
 
@@ -40,7 +40,7 @@ cargo test --locked
 cargo clippy --locked --all-targets --all-features -- -D warnings
 ```
 
-Esperado: 17 pruebas en total (7 existentes + 10 nuevas). Si alguna falla, no fusionar: corregir el test o la implementación y repetir todas las validaciones.
+Esperado: 17 pruebas en total (7 existentes + 10 nuevas). GitHub Actions ya aprobó formato, compilación, 17 tests, Clippy, build y smoke HTTP en el commit de la rama. Repetirlo en WSL2; si alguna prueba falla, no fusionar.
 
 Después ejecutar el smoke test con el servidor en ejecución y comprobar despliegue, historial, ZIP rechazado, autenticación y rollback. Confirmar que el gateway sigue sirviendo la versión activa. No se añaden dependencias ni cambios a endpoints, JSON o puertos.
 
