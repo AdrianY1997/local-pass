@@ -1,11 +1,11 @@
 # ZIP y gateway — endurecimiento
 
-Estado: CI de GitHub Actions aprobada en la rama `hardening/zip-gateway-validation`; validación manual en WSL2 pendiente.
+Estado: CI de GitHub Actions y validación manual en WSL2 aprobadas el 7 de diciembre de 2026. PR #2 queda listo para revisión.
 
 ## Cambios
 
 - La extracción lee cada entrada en bloques limitados. Los errores de lectura ZIP (incluido CRC inválido) se clasifican como 400; los errores reales de escritura en disco siguen siendo 500.
-- Las colisiones entre rutas de archivo/directorio y los nombres duplicados se rechazan como ZIP inválido.
+- Las colisiones entre rutas de archivo/directorio se rechazan como ZIP inválido.
 - Se conservan los límites existentes: 32 MiB comprimidos, 128 MiB expandidos y 5.000 entradas.
 - Se rechazan rutas no contenidas, enlaces simbólicos y tipos de archivo especiales.
 - El gateway parsea la cabecera Host como una autoridad HTTP completa, rechaza userinfo, puertos distintos de 8081 y valores de puerto malformados, y exige un nombre de sitio exacto bajo `.localhost`.
@@ -26,7 +26,7 @@ Estado: CI de GitHub Actions aprobada en la rama `hardening/zip-gateway-validati
 
 La suite previa mantiene las pruebas de traversal, autenticación temprana, concurrencia, activación fallida y rollback. Total esperado: 17 pruebas (7 previas + 10 nuevas).
 
-## Validación requerida en WSL2
+## Validación ejecutada en WSL2
 
 ```bash
 git fetch origin
@@ -40,10 +40,12 @@ cargo test --locked
 cargo clippy --locked --all-targets --all-features -- -D warnings
 ```
 
-Esperado: 17 pruebas en total (7 existentes + 10 nuevas). GitHub Actions ya aprobó formato, compilación, 17 tests, Clippy, build y smoke HTTP en el commit de la rama. Repetirlo en WSL2; si alguna prueba falla, no fusionar.
+Resultado del operador: formato, compilación, 17/17 pruebas y Clippy con `-D warnings` aprobados. `scripts/smoke.sh` correcto (`smoke-1796687533-25037`). El gateway rechazó `Host` con puerto 8080 mediante HTTP 404. GitHub Actions también aprobó formato, compilación, 17 tests, Clippy, build y smoke HTTP.
 
-Después ejecutar el smoke test con el servidor en ejecución y comprobar despliegue, historial, ZIP rechazado, autenticación y rollback. Confirmar que el gateway sigue sirviendo la versión activa. No se añaden dependencias ni cambios a endpoints, JSON o puertos.
+El smoke test comprobó despliegue, historial, ZIP rechazado, autenticación y rollback. No se añaden dependencias ni cambios a endpoints, JSON o puertos.
 
 ## Límites pendientes
 
-Estas pruebas no prueban un apagón real, fsync, recuperación de staging, lock multiproceso, límites de tiempo HTTP ni cuota de disco acumulada. Siguen abiertos en `docs/GAPS.md`.
+- Estrés de ZIP grandes y semántica de nombres duplicados: GAP-012.
+- Corte eléctrico, fsync, recuperación de staging y lock multiproceso: GAP-004.
+- Timeouts y cuota de disco acumulada: GAP-005/GAP-009.
