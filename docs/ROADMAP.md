@@ -24,7 +24,7 @@ Objetivo: PaaS propia, con núcleo en Rust, primero en WSL2 y después Linux ded
 
 - Completado en WSL2: compilación inicial, Cargo.lock versionado y smoke inicial. Repetir validación tras cada modificación.
 - Ejecutar smoke y verificar reinicio; añadir pruebas automatizadas de traversal, enlaces, archivos sobredimensionados, corrupción y concurrencia.
-- Añadir manejo de errores/logs estructurados, cuotas, GC y fsync; añadir pruebas de integración a CI.
+- Workflow de CI añadido; esperar primera ejecución verde. Añadir cobertura ZIP/gateway, recuperación, fsync, cuotas, GC y logs estructurados.
 - No publicar este prototipo en Internet.
 
 ## Seguimiento
