@@ -26,9 +26,11 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - PR [#1](https://github.com/AdrianY1997/local-pass/pull/1), rama `feat/dashboard-prototype`: CI aprobada en el último commit observado.
 - La integración manual contra el backend WSL2 sigue pendiente; PR permanece en borrador.
 
-### Siguiente lote — ZIP y gateway
+### Endurecimiento ZIP y gateway — PR #2
 
-- PR [#2](https://github.com/AdrianY1997/local-pass/pull/2), rama `hardening/zip-gateway-validation`.
-- Añade 10 pruebas y endurecimiento del parser Host / lectura ZIP.
-- GitHub Actions en PR #2: formato, check, 17/17 tests, Clippy, build y smoke HTTP aprobados.
-- Validación local WSL2 de la rama de hardening pendiente; mantener PR #2 en borrador hasta recibir evidencia.
+- Rama `hardening/zip-gateway-validation`; 10 regresiones nuevas (17 pruebas totales).
+- GitHub Actions: formato, check, 17/17 tests, Clippy, build y smoke HTTP aprobados.
+- Validación manual del operador en WSL2: `cargo fmt --all -- --check`, `cargo check --locked`, `cargo test --locked` (17/17), `cargo clippy --locked --all-targets --all-features -- -D warnings`: todo correcto.
+- Servidor ejecutado con `PAAS_DATA_DIR=/opt/local-paas/deployments`; `scripts/smoke.sh` correcto, identificador `smoke-1796687533-25037`.
+- Prueba manual del gateway con `Host: smoke-1796685555-22173.localhost:8080`: HTTP 404 esperado.
+- Alcance pendiente: stress de archivos ZIP grandes y semántica explícita de entradas con nombres duplicados (GAP-012). No se ha probado corte eléctrico ni recuperación tras crash (GAP-004).
