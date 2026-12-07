@@ -30,7 +30,12 @@ Fecha: 2026-12-07. Alcance: primer prototipo de dashboard para la API v0.1.
 - Un timeout de despliegue no repite el POST; primero solicita refrescar el historial.
 - No se modifican Rust, Cargo.toml ni Cargo.lock.
 
-## Validación pendiente
+## Validación
+
+- CI Dashboard para a4a6d35: typecheck, lint, tests y build completados correctamente (runs 47945797513 y 47945805920).
+- La integración real y los flujos manuales en WSL2 siguen pendientes; el CI no sustituye la prueba con el backend y el gateway locales.
+
+## Validación manual pendiente
 
 Ejecutar en Ubuntu/WSL2 desde apps/dashboard/:
 

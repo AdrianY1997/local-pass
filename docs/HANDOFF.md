@@ -9,13 +9,13 @@ Repositorio: AdrianY1997/local-pass, rama main. Nombre del producto provisional:
 - Token: /opt/local-paas/secrets/api-token (nunca publicar ni copiar al repo).
 - API loopback 8080; gateway loopback 8081.
 - Diseño frontend: docs/FRONTEND_DESIGN.md. Prototipo React/TS en apps/dashboard/, rama feat/dashboard-prototype; no modificar contratos v0.1 ni Rust sin coordinación.
-- Endurecimiento inicial validado por el operador: cargo check --locked OK, 7/7 pruebas, clippy OK y fmt ejecutado. Smoke del lote y reinicio todavía pendientes. No etiquetar v0.2.0.
+- Endurecimiento inicial validado por el operador: cargo check --locked OK, 7/7 pruebas, clippy OK y fmt ejecutado. GitHub Actions en el commit 97557d4 pasó fmt/check/test/clippy/build y smoke. La prueba manual de reinicio/persistencia con PAAS_DATA_DIR sigue pendiente. No etiquetar v0.2.0.
 
 ## Estado actual
 
-Primer lote aborda GAP-001 a GAP-003: middleware de auth/admisión, mutex de storage en proceso, cleanup de release no activada. El operador confirmó 7/7 tests y check/clippy/fmt. Añade cabecera nosniff. Workflow Rust CI en `.github/workflows/ci.yml`; la primera ejecución del commit 2560ce5 falló en Check formatting, por lo que check/test/clippy/smoke fueron omitidos. No se modificaron Cargo.lock, puertos, rutas ni JSON.
+Primer lote aborda GAP-001 a GAP-003: middleware de auth/admisión, mutex de storage en proceso, cleanup de release no activada. El operador confirmó 7/7 tests y check/clippy/fmt. Añade cabecera nosniff. Workflow Rust CI en `.github/workflows/ci.yml`; la primera ejecución del commit 2560ce5 falló en formato, corregido por el commit 97557d4. La ejecución 47943181328 pasó fmt/check/test/clippy/build y smoke. No se modificaron Cargo.lock, puertos, rutas ni JSON.
 
-Prototipo de dashboard en `feat/dashboard-prototype`: React/TS/Vite en apps/dashboard, con conexión v0.1, historial, ZIP, rollback, estados de error y pantallas futuras etiquetadas. Añade CI frontend en `.github/workflows/dashboard.yml`. Validación automática y pruebas manuales WSL2 pendientes; no se ha fusionado a main.
+Prototipo de dashboard en `feat/dashboard-prototype`: React/TS/Vite en apps/dashboard, con conexión v0.1, historial, ZIP, rollback, estados de error y pantallas futuras etiquetadas. Añade CI frontend en `.github/workflows/dashboard.yml`. El CI de dashboard pasó en el commit inicial 2d5104f y en el ajuste a4a6d35 (typecheck/lint/tests/build). Rust CI también pasó en el PR. Pruebas manuales WSL2 pendientes; no se ha fusionado a main.
 
 ## Validar en WSL2
 
