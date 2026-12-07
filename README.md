@@ -10,7 +10,7 @@ Diseñado para Linux/WSL2 y pruebas locales de un solo administrador.
 - Selección de sitio por `Host: <site>.localhost:8081`.
 - Activación por reemplazo atómico del puntero `current` en el sistema de archivos Linux.
 - Token de administrador, límites de ZIP (32 MiB comprimidos, 128 MiB expandidos, 5000 entradas), validación de rutas y rechazo de enlaces simbólicos.
-- **No compilado ni probado en el entorno de autoría:** no hay toolchain Rust disponible. `cargo test` y `scripts/smoke.sh` son los siguientes pasos.
+- **Base v0.1 validada en Ubuntu-PaaS/WSL2:** el operador reportó `cargo check`, 2 pruebas unitarias y `scripts/smoke.sh` correctos el 7 de diciembre de 2026. El endurecimiento posterior requiere volver a ejecutar las pruebas; consultar `docs/GAPS.md`.
 - **No apto para Internet:** HTTP sin TLS, sin cuotas acumuladas, backups, autenticación multiusuario, rate limits ni endurecimiento de producción. No ejecuta builds ni código de los ZIP. No hay Docker, GitHub, SSR ni dashboard todavía. No soporta fallback SPA, URLs de versiones públicas ni deploy previews aún.
 
 ## WSL2 (Ubuntu)
@@ -74,7 +74,7 @@ data/<site>/current
  data/<site>/releases/<uuid>/...
 ```
 
-La activación cambia el puntero de forma atómica por petición, no por sesión de navegador. No se garantiza durabilidad ante un corte eléctrico (falta fsync), ni coherencia entre peticiones sucesivas durante el cambio de versión. No se borran versiones; monitoriza el espacio usado. El historial devuelve UUID ordenados lexicográficamente, no por fecha. En operaciones concurrentes gana la última activación efectiva. Para conservar el estado, copia `data/` con el servicio detenido. `.paas-token` es un secreto, no lo publiques en Git.
+La activación cambia el puntero de forma atómica por petición, no por sesión de navegador. No se garantiza durabilidad ante un corte eléctrico (falta fsync), ni coherencia entre peticiones sucesivas durante el cambio de versión. No se borran versiones; monitoriza el espacio usado. El historial devuelve UUID ordenados lexicográficamente, no por fecha. El endurecimiento serializa operaciones administrativas de almacenamiento dentro de un único proceso, limita a cuatro las solicitudes administrativas admitidas simultáneamente (503 si se satura) y autentica antes de extraer el cuerpo. Aún gana la última activación efectiva; no hay garantía de orden de llegada ni protección multiproceso. El gateway sigue sirviendo versiones inmutables. Para conservar el estado, copia `data/` con el servicio detenido. `.paas-token` es un secreto, no lo publiques en Git.
 
 ## Próximo paso
 

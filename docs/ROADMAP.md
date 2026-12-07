@@ -22,7 +22,11 @@ Objetivo: PaaS propia, con núcleo en Rust, primero en WSL2 y después Linux ded
 
 ## Pendientes inmediatos
 
-- Compilar y generar Cargo.lock, versionarlo para reproducibilidad.
+- Completado en WSL2: compilación inicial, Cargo.lock versionado y smoke inicial. Repetir validación tras cada modificación.
 - Ejecutar smoke y verificar reinicio; añadir pruebas automatizadas de traversal, enlaces, archivos sobredimensionados, corrupción y concurrencia.
 - Añadir manejo de errores/logs estructurados, cuotas, GC y fsync; añadir pruebas de integración a CI.
 - No publicar este prototipo en Internet.
+
+## Seguimiento
+
+Consultar [GAPS.md](GAPS.md) para los identificadores y criterios de cierre, [HANDOFF.md](HANDOFF.md) para reanudar, y [FRONTEND_DESIGN.md](FRONTEND_DESIGN.md) para el contrato de diseño. La próxima versión sigue siendo v0.2.0; no etiquetar una release hasta verificar sus criterios.
