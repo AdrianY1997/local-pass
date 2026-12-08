@@ -1,5 +1,6 @@
 mod api;
 mod archive;
+mod catalog;
 mod config;
 mod gateway;
 mod observability;
@@ -23,6 +24,7 @@ type ApiError = (StatusCode, String);
 #[derive(Clone)]
 struct AppState {
     root: PathBuf,
+    catalog: catalog::Catalog,
     security: SecurityState,
     storage_lock: Arc<Mutex<()>>,
     release_lock: Arc<RwLock<()>>,
@@ -36,7 +38,10 @@ fn internal(err: impl std::fmt::Display) -> ApiError {
     (StatusCode::INTERNAL_SERVER_ERROR, "storage error".into())
 }
 fn missing() -> ApiError {
-    (StatusCode::NOT_FOUND, "site or release not found".into())
+    (
+        StatusCode::NOT_FOUND,
+        "site, project or release not found".into(),
+    )
 }
 fn valid_site(site: &str) -> bool {
     !site.is_empty()
@@ -77,7 +82,7 @@ async fn shutdown_signal() {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     observability::init();
     tracing::info!(event = "process.started");
     let config = Config::load()?;
@@ -102,14 +107,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         removed_pointer_temps = recovery.removed_pointer_temps,
         invalid_sites = recovery.invalid_sites,
     );
+    let catalog = catalog::Catalog::open(root.join("catalog.sqlite3")).await?;
+    let imported_sites = catalog.reconcile_filesystem(&root).await?;
+    tracing::info!(event = "catalog.reconciliation.completed", imported_sites,);
     let state = AppState {
         root,
+        catalog,
         security: SecurityState::new(token),
         storage_lock: Arc::new(Mutex::new(())),
         release_lock: Arc::new(RwLock::new(())),
     };
     let api = api::api_router(state.clone());
-    let gateway = gateway::gateway_router(state);
+    let gateway = gateway::gateway_router(state.clone());
     let api_listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
     let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:8081").await?;
     tracing::info!(
@@ -121,6 +130,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         axum::serve(api_listener, api).with_graceful_shutdown(shutdown_signal()),
         axum::serve(gateway_listener, gateway).with_graceful_shutdown(shutdown_signal())
     )?;
+    state.catalog.close().await;
     tracing::info!(event = "process.stopped");
     Ok(())
 }
@@ -181,6 +191,7 @@ mod tests {
     fn test_state(dir: &TestDir) -> AppState {
         AppState {
             root: dir.0.clone(),
+            catalog: catalog::Catalog::new(dir.0.join("catalog.sqlite3")).unwrap(),
             security: SecurityState::new(TOKEN.to_owned()),
             storage_lock: Arc::new(Mutex::new(())),
             release_lock: Arc::new(RwLock::new(())),
@@ -1090,5 +1101,167 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "host: {host}");
         }
+    }
+
+    #[tokio::test]
+    async fn project_catalog_api_tracks_deployments_and_updates_metadata() {
+        let dir = TestDir::new();
+        let state = test_state(&dir);
+        state.catalog.touch_site("alpha").await.unwrap();
+        state.catalog.touch_site("zeta").await.unwrap();
+        let api = api_router(state);
+
+        let unauthorized = api
+            .clone()
+            .oneshot(request(
+                Method::GET,
+                "/api/v1/projects",
+                Body::empty(),
+                false,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+        let deployed = api
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/sites/demo/deployments",
+                Body::from(archive(&[("index.html", "catalog-live")])),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(deployed.status(), StatusCode::OK);
+
+        let first_page = api
+            .clone()
+            .oneshot(request(
+                Method::GET,
+                "/api/v1/projects?limit=2",
+                Body::empty(),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(first_page.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(first_page.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["items"].as_array().unwrap().len(), 2);
+        assert_eq!(payload["items"][0]["slug"], "alpha");
+        assert_eq!(payload["items"][1]["slug"], "demo");
+        assert_eq!(payload["items"][1]["status"], "active");
+        assert_eq!(payload["items"][1]["release_count"], 1);
+        assert_eq!(payload["items"][1]["url"], "http://demo.localhost:8081/");
+        assert_eq!(payload["pagination"]["next_cursor"], "demo");
+
+        let second_page = api
+            .clone()
+            .oneshot(request(
+                Method::GET,
+                "/api/v1/projects?limit=2&cursor=demo",
+                Body::empty(),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(second_page.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(second_page.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["items"].as_array().unwrap().len(), 1);
+        assert_eq!(payload["items"][0]["slug"], "zeta");
+        assert!(payload["pagination"]["next_cursor"].is_null());
+
+        let patch = Request::builder()
+            .method(Method::PATCH)
+            .uri("/api/v1/projects/demo")
+            .header(header::HOST, "127.0.0.1:8080")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"display_name":"Demo application","description":"Managed by Local PaaS"}"#,
+            ))
+            .unwrap();
+        let updated = api.clone().oneshot(patch).await.unwrap();
+        assert_eq!(updated.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(updated.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["project"]["display_name"], "Demo application");
+        assert_eq!(payload["project"]["description"], "Managed by Local PaaS");
+
+        let get = api
+            .clone()
+            .oneshot(request(
+                Method::GET,
+                "/api/v1/projects/demo",
+                Body::empty(),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(get.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(get.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["project"]["display_name"], "Demo application");
+
+        let clear_name = Request::builder()
+            .method(Method::PATCH)
+            .uri("/api/v1/projects/demo")
+            .header(header::HOST, "127.0.0.1:8080")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"display_name":""}"#))
+            .unwrap();
+        let cleared = api.oneshot(clear_name).await.unwrap();
+        assert_eq!(cleared.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(cleared.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert!(payload["project"]["display_name"].is_null());
+        assert_eq!(payload["project"]["description"], "Managed by Local PaaS");
+    }
+
+    #[tokio::test]
+    async fn project_catalog_api_rejects_invalid_cursor_and_metadata() {
+        let dir = TestDir::new();
+        let state = test_state(&dir);
+        state.catalog.touch_site("demo").await.unwrap();
+        let api = api_router(state);
+
+        let invalid_cursor = api
+            .clone()
+            .oneshot(request(
+                Method::GET,
+                "/api/v1/projects?cursor=../escape",
+                Body::empty(),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(invalid_cursor.status(), StatusCode::BAD_REQUEST);
+
+        let invalid_patch = Request::builder()
+            .method(Method::PATCH)
+            .uri("/api/v1/projects/demo")
+            .header(header::HOST, "127.0.0.1:8080")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(format!(
+                r#"{{"display_name":"{}"}}"#,
+                "x".repeat(81)
+            )))
+            .unwrap();
+        let response = api.oneshot(invalid_patch).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }

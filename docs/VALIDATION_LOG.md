@@ -133,6 +133,58 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - `bash -n` de ambos scripts, `systemd-analyze verify`, fmt, check, 36/36 tests, Clippy, build y smoke HTTP aprobados.
 - Validación manual de instalación, identidad del servicio, credencial systemd y persistencia en WSL2 pendiente.
 
+## GAP-011 — reconciliación de sitios legacy sobre copia aislada
+
+- El operador creó una copia consistente de `/var/lib/local-paas/deployments` en `/var/tmp/local-paas-gap011-legacy.tWzA1C` deteniendo systemd durante `cp -a`; `diff -qr` entre origen y copia no mostró diferencias. Servicio restaurado a `active`.
+- Inspección previa: 6 sitios elegibles, 12 releases completas (2 por sitio) y 6 punteros `current` válidos.
+- Arranque de `target/release/local-paas` con `PAAS_DATA_DIR` apuntando exclusivamente a la copia: log `catalog.reconciliation.completed`, `imported_sites: 6`.
+- API autenticada `GET /api/v1/projects?limit=100`: devolvió los seis slugs esperados, todos `active`, cada uno con `release_count: 2`; los `current_release` coincidieron con los punteros inspeccionados. La paginación devolvió `next_cursor: null`.
+- Manifiesto SHA-256 antes/después de los archivos `*/current` y `*/releases/*`: `diff -u` sin diferencias. La reconciliación no alteró releases ni punteros.
+- SQLite creada en la copia: modo `0600`, propietario `paas:paas`.
+- Tras el smoke de reconciliación, `systemctl is-active` mostró `inactive`; el operador inició manualmente el servicio y confirmó `active (running)`, PID 4585, ejecutable `/usr/local/bin/local-paas`. El servicio estable está restaurado.
+- Alcance: validación de importación legacy en copia aprobada. Todavía no se ha instalado GAP-011 en systemd ni se ha validado persistencia de la base SQLite durante restart/stop/start del servicio. La copia se conserva como evidencia/backup; no borrar.
+
+## GAP-011 — CI y smoke HTTP/seguridad WSL2 aprobados
+
+### GitHub Actions — PR Draft #9
+
+- PR: [#9](https://github.com/AdrianY1997/local-pass/pull/9), rama `feat/gap-011-sqlite-catalog`.
+- Workflow [Rust CI, run 47990237576](https://github.com/AdrianY1997/local-pass/actions/runs/47990237576): completado con conclusión `success`.
+- Job `Validate Rust and deployment smoke test`: todos los pasos ejecutados terminaron `success`: validación shell/systemd, fmt, check, unit tests, Clippy, build, systemd unit, API smoke test. El paso de log en fallo se omitió como corresponde.
+- PR permanece Draft, abierto y sin fusionar.
+
+### WSL2 — validación manual del operador
+
+- Se detuvo temporalmente `local-paas.service` y se ejecutó `target/release/local-paas` con un `PAAS_DATA_DIR` recién creado bajo `/tmp/local-paas-gap011.*` y un token efímero.
+- SQLite aplicó correctamente la migración embebida y arrancó con WAL/FULL; log `catalog.reconciliation.completed` informó `imported_sites: 0`, esperado porque el directorio temporal estaba vacío.
+- `scripts/smoke.sh`: correcto; identificador `smoke-1796705836-16119`. Cobertura reportada: deploy, history, catálogo, ZIP rechazado, auth y rollback.
+- `scripts/security-smoke.sh`: correcto. Host allowlist, same-origin, Bearer auth y códigos HTTP de seguridad.
+- El proceso temporal recibió Ctrl+C y registró `process.stopped` tras graceful shutdown.
+- El operador volvió a iniciar `local-paas.service` y confirmó `active (running)`.
+- Alcance: smoke aislado y restauración del servicio estable aprobados. Esto **no** prueba la importación de sitios legacy ni la persistencia de la nueva SQLite durante el ciclo systemd, ya que la prueba se realizó en un directorio temporal vacío y no se instaló la rama sobre el servicio estable.
+
+### Siguiente validación requerida
+
+- Hacer una copia consistente del directorio persistente de datos (detener servicio durante la copia o usar el procedimiento de backup documentado).
+- Probar reconciliación de sitios legacy exclusivamente sobre la copia; verificar que se importan solo sitios con releases completas y que no se alteran releases ni `current`.
+- Después, con backup verificable y ventana de mantenimiento, validar persistencia SQLite y releases en restart/stop/start de systemd.
+- No apuntar el binario temporal ni scripts de prueba al directorio real de producción/desarrollo persistente.
+
+## GAP-011 — validación local WSL2 de compilación y regresión
+
+- Rama: `feat/gap-011-sqlite-catalog`.
+- Commit consolidado y subido: `7307b6416e7076e5dbefaa5d6de77e54530fc660`.
+- `git diff --check`: correcto antes del commit.
+- `cargo fmt --all` y `cargo fmt --all -- --check`: correctos.
+- `cargo check --locked`: correcto.
+- `cargo test --locked`: 48/48 pruebas, 0 fallos, 0 ignoradas.
+- `cargo clippy --locked --all-targets --all-features -- -D warnings`: correcto.
+- `cargo build --release --locked`: correcto.
+- Commit `7307b64` incluye `Cargo.lock` actualizado y formato de `src/api.rs`, `src/catalog.rs`, `src/main.rs` y `src/storage.rs`.
+- `apps/` quedó sin seguimiento y fuera del commit. El stash `backup-local-catalog-before-gap011-fix` conserva la versión anterior síncrona de la prueba de permisos; no se aplicó.
+- CI aún no ejecutado: `.github/workflows/ci.yml` escucha `push` a `main` y `pull_request`, no pushes a ramas feature. Se requiere PR Draft para dispararlo.
+- Pendiente: `scripts/smoke.sh`, `scripts/security-smoke.sh`, reconciliación legacy sobre copia de datos y persistencia SQLite/release a través de systemd. No se ha instalado GAP-011 en el servicio ni modificado el directorio de datos estable.
+
 ## 2026-12-07 — GAP-007, validación completa WSL2
 
 ### Compilación, pruebas y observabilidad
@@ -159,3 +211,40 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - Repetición de `sudo bash scripts/systemd-smoke.sh`: correcta. Salida final: `OK: dedicated user, systemd restart, stop/start and release persistence (smoke-1796702678-441)`.
 - Se verificaron deploy, historial, ZIP rechazado, auth, rollback, restart, stop/start y conservación del release activo y del gateway.
 - Alcance: validación de proceso y ciclo de vida systemd en WSL2. No prueba corte eléctrico, fallo físico de almacenamiento ni disponibilidad 24/7 del host.
+
+
+## GAP-011 — instalación systemd y persistencia SQLite/release aprobadas
+
+### Backup previo a la instalación
+
+- Commit local actualizado a `15af05c`; `cargo build --release --locked` correcto; `apps/` permaneció sin seguimiento y fuera de los commits.
+- Backup creado en `/var/backups/local-paas-gap011.f0E0s2`.
+- `sudo sha256sum -c "$BACKUP/SHA256SUMS"`: binario anterior, unidad systemd y token administrativo, todos `OK`.
+- `sudo diff -qr /var/lib/local-paas/deployments "$BACKUP/deployments"`: sin diferencias. Servicio restaurado a `active` tras la copia.
+
+### Instalación y health
+
+- `sudo bash scripts/install-systemd.sh`: correcto; instalador informó servicio activo como usuario dedicado `local-paas`.
+- Primera consulta de health ocurrió inmediatamente tras el inicio (systemd mostraba 18 ms) y recibió conexión rechazada; al repetir después de la inicialización, ambos puertos estaban escuchando en loopback y `GET /health` respondió HTTP 200 con `{"status":"ok"}`. No se requirió cambio de código ni reinstalación.
+
+### Smoke systemd completo
+
+- Operador ejecutó `sudo bash scripts/systemd-smoke.sh`.
+- Resultado final: `OK: dedicated user, systemd restart, stop/start and catalog/release persistence (smoke-1796707154-17429)`.
+- Smoke interno: deploy, historial, catálogo, ZIP inválido rechazado, autenticación y rollback.
+- Ciclo de servicio: usuario dedicado, `systemctl restart`, `systemctl stop` y `systemctl start`.
+- Persistencia comprobada por el script: el mismo release activo y el mismo `current_release` del catálogo antes/después de restart y stop/start; gateway siguió sirviendo el contenido esperado.
+- El smoke terminó correctamente y dejó el servicio en funcionamiento.
+- CI para el commit de implementación/documentación previo a este registro: [Rust CI run 47992560131](https://github.com/AdrianY1997/local-pass/actions/runs/47992560131), conclusión `success`, commit `15af05c`.
+- PR #9 continúa abierto en Draft y no se ha fusionado. GAP-011 tiene su validación funcional WSL2 completa con alcance acotado; falta revisión final y merge del PR antes de considerar integrado el cambio en `main`.
+
+
+
+## 2026-12-08 — GAP-011, estado final y preparación para revisión
+
+- Revisión interna de consistencia del PR #9: diff de 18 archivos, rama al día con `main` (0 commits detrás), PR mergeable, sin comentarios ni threads de revisión pendientes. No se detectaron bloqueos en la inspección realizada.
+- GitHub Actions [Rust CI run 47993598816](https://github.com/AdrianY1997/local-pass/actions/runs/47993598816): `success` para HEAD `cca7bd60f9dd32ab8fd25455b391ecf39dd87ca7`; todos los pasos ejecutados completaron correctamente.
+- Validación funcional WSL2 previa: 48/48 tests, fmt/check/Clippy/build, smoke HTTP y seguridad, reconciliación legacy 6/6 sobre copia sin diferencias SHA-256, backup verificable e instalación systemd.
+- Smoke final del operador: `OK: dedicated user, systemd restart, stop/start and catalog/release persistence (smoke-1796707154-17429)`.
+- PR #9 pasa de Draft a Ready for review. No hay aprobación formal registrada ni reviewer solicitado; el merge queda pendiente de la revisión requerida. Esta inspección interna no se registra como aprobación de GitHub.
+- Punto de parada solicitado: GAP-013 permanece NO INICIADO; no se creó rama, commit ni implementación para esa etapa.

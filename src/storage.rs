@@ -527,6 +527,62 @@ pub(super) fn collect_garbage(
     )
 }
 
+#[derive(Default)]
+pub(super) struct SiteSummary {
+    pub(super) current_release: Option<String>,
+    pub(super) release_count: usize,
+    pub(super) used_bytes: u64,
+}
+
+/// Returns filesystem-derived deployment state for one catalog entry.
+/// A missing site is represented as offline; malformed release contents fail closed.
+pub(super) fn site_summary(root: &FsPath, site_name: &str) -> io::Result<SiteSummary> {
+    if !valid_site(site_name) {
+        return Err(invalid_data("invalid site name"));
+    }
+
+    let site = root.join(site_name);
+    let site_metadata = match fs::symlink_metadata(&site) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(SiteSummary::default()),
+        Err(error) => return Err(error),
+    };
+    if !site_metadata.file_type().is_dir() {
+        return Err(invalid_data("site path is not a real directory"));
+    }
+
+    let releases_path = site.join("releases");
+    let releases_metadata = match fs::symlink_metadata(&releases_path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(SiteSummary::default()),
+        Err(error) => return Err(error),
+    };
+    if !releases_metadata.file_type().is_dir() {
+        return Err(invalid_data("releases path is not a real directory"));
+    }
+
+    let mut summary = SiteSummary::default();
+    for entry in fs::read_dir(&releases_path)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            return Err(invalid_data("unexpected non-directory in releases"));
+        }
+        let id = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| invalid_data("release id is not UTF-8"))?;
+        if !valid_release(&id) {
+            return Err(invalid_data("unexpected entry in releases directory"));
+        }
+        let bytes = directory_size(&entry.path())?;
+        summary.release_count += 1;
+        summary.used_bytes = summary.used_bytes.saturating_add(bytes);
+    }
+
+    summary.current_release = current(&site).ok();
+    Ok(summary)
+}
+
 pub(super) fn storage_usage(root: &FsPath) -> io::Result<(u64, Vec<Value>)> {
     let records = scan_release_records(root, None)?;
     let mut sites: BTreeMap<String, (u64, usize)> = BTreeMap::new();

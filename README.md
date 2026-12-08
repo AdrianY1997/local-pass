@@ -68,13 +68,17 @@ Y desde PowerShell, prueba `curl.exe --resolve demo.localhost:8081:127.0.0.1 htt
 | POST | `/sites/{site}/rollback/{release}` | Bearer token |
 | GET | `/usage` | Bearer token; uso global y por sitio |
 | POST | `/gc` | Bearer token; ejecuta recolección manual |
+| GET | `/api/v1/projects` | Bearer token; catálogo paginado de proyectos |
+| GET | `/api/v1/projects/{slug}` | Bearer token; detalle y estado filesystem |
+| PATCH | `/api/v1/projects/{slug}` | Bearer token; editar display_name/description |
 
 Los nombres de sitio usan letras minúsculas ASCII, dígitos y guiones. Las versiones son UUID.
 
-Persistencia en `data/` (o ruta `PAAS_DATA_DIR`):
+Persistencia en `data/` (o ruta `PAAS_DATA_DIR`). El catálogo SQLite vive en `catalog.sqlite3`, usa migraciones embebidas y WAL/FULL; al arrancar importa sitios existentes con releases completas sin mover ni reescribir artefactos. El filesystem sigue siendo la autoridad de releases y `current`; SQLite guarda el catálogo y metadatos de presentación:
 
 ```text
-data/<site>/current
+data/catalog.sqlite3
+ data/<site>/current
  data/<site>/releases/<uuid>/index.html
  data/<site>/releases/<uuid>/...
 ```

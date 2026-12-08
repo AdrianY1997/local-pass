@@ -36,6 +36,9 @@ wait_health() {
 current_release() {
   api "http://127.0.0.1:8080/sites/$SITE/deployments" | jq -er .current
 }
+catalog_current_release() {
+  api "http://127.0.0.1:8080/api/v1/projects/$SITE" | jq -er .project.current_release
+}
 check_gateway() {
   curl --noproxy '*' --resolve "$SITE.localhost:8081:127.0.0.1" \
     "http://$SITE.localhost:8081/" | grep -q 'version-1'
@@ -62,6 +65,10 @@ SITE="$(sed -n 's/.*(\(smoke-[^)]*\)).*/\1/p' <<< "$SMOKE_OUTPUT")"
   exit 1
 }
 BEFORE="$(current_release)"
+[[ "$(catalog_current_release)" == "$BEFORE" ]] || {
+  echo "Project catalog does not match the active filesystem release" >&2
+  exit 1
+}
 check_gateway
 
 systemctl restart "$UNIT"
@@ -69,6 +76,10 @@ wait_health
 AFTER_RESTART="$(current_release)"
 [[ "$BEFORE" == "$AFTER_RESTART" ]] || {
   echo "Release changed across systemd restart" >&2
+  exit 1
+}
+[[ "$(catalog_current_release)" == "$BEFORE" ]] || {
+  echo "Project catalog did not persist across systemd restart" >&2
   exit 1
 }
 check_gateway
@@ -85,6 +96,10 @@ AFTER_START="$(current_release)"
   echo "Release changed across systemd stop/start" >&2
   exit 1
 }
+[[ "$(catalog_current_release)" == "$BEFORE" ]] || {
+  echo "Project catalog did not persist across systemd stop/start" >&2
+  exit 1
+}
 check_gateway
 
-echo "OK: dedicated user, systemd restart, stop/start and release persistence ($SITE)"
+echo "OK: dedicated user, systemd restart, stop/start and catalog/release persistence ($SITE)"

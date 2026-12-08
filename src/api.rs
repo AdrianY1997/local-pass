@@ -1,16 +1,18 @@
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Extension, FromRequest, Path, Request, State},
+    extract::{DefaultBodyLimit, Extension, FromRequest, Path, Query, Request, State},
     http::StatusCode,
     middleware,
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{fs, io};
 use uuid::Uuid;
 
+use super::catalog::ProjectRecord;
 use super::security::AdminPermit;
 use super::{
     archive, bad, internal, missing, security, site_path, storage, valid_release, ApiError,
@@ -112,7 +114,9 @@ async fn deploy(
 ) -> ApiResult {
     let body = body.0;
     let path = site_path(&state, &site)?;
-    tokio::task::spawn_blocking(move || {
+    let catalog = state.catalog.clone();
+    let catalog_site = site.clone();
+    let result = tokio::task::spawn_blocking(move || {
         // Retain admission even if the HTTP client disconnects during blocking work.
         let _permit = permit;
         let _guard = state.storage_lock.lock().map_err(internal)?;
@@ -235,7 +239,18 @@ async fn deploy(
         result
     })
     .await
-    .map_err(internal)?
+    .map_err(internal)?;
+
+    if result.is_ok() {
+        if let Err(error) = catalog.touch_site(&catalog_site).await {
+            tracing::error!(
+                event = "catalog.site_sync.failed",
+                site = %catalog_site,
+                error = %error,
+            );
+        }
+    }
+    result
 }
 
 async fn history(
@@ -280,7 +295,9 @@ async fn rollback(
     if !valid_release(&id) {
         return Err(bad("invalid release id"));
     }
-    tokio::task::spawn_blocking(move || {
+    let catalog = state.catalog.clone();
+    let catalog_site = site.clone();
+    let result = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let _guard = state.storage_lock.lock().map_err(internal)?;
         if !storage::release_is_complete(&path, &id) {
@@ -296,11 +313,221 @@ async fn rollback(
         Ok(Json(json!({"site": site, "current": id})))
     })
     .await
-    .map_err(internal)?
+    .map_err(internal)?;
+
+    if result.is_ok() {
+        if let Err(error) = catalog.touch_site(&catalog_site).await {
+            tracing::error!(
+                event = "catalog.site_sync.failed",
+                site = %catalog_site,
+                error = %error,
+            );
+        }
+    }
+    result
+}
+
+#[derive(Deserialize)]
+struct ProjectListParams {
+    limit: Option<usize>,
+    cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct UpdateProjectRequest {
+    display_name: Option<String>,
+    description: Option<String>,
+}
+
+const DEFAULT_PROJECT_PAGE_SIZE: usize = 25;
+const MAX_PROJECT_PAGE_SIZE: usize = 100;
+const MAX_PROJECT_METADATA_BODY: usize = 16 * 1024;
+
+fn project_value(record: ProjectRecord, summary: storage::SiteSummary) -> Value {
+    let url = summary
+        .current_release
+        .as_ref()
+        .map(|_| format!("http://{}.localhost:8081/", record.slug));
+    json!({
+        "slug": record.slug,
+        "display_name": record.display_name,
+        "description": record.description,
+        "created_at_unix_ms": record.created_at_unix_ms,
+        "updated_at_unix_ms": record.updated_at_unix_ms,
+        "status": if summary.current_release.is_some() { "active" } else { "offline" },
+        "current_release": summary.current_release,
+        "release_count": summary.release_count,
+        "used_bytes": summary.used_bytes,
+        "url": url
+    })
+}
+
+fn normalize_project_field(
+    value: String,
+    max_chars: usize,
+    allow_newlines: bool,
+    field_name: &str,
+) -> Result<Option<String>, ApiError> {
+    let value = value.trim();
+    if value.chars().count() > max_chars {
+        return Err(bad(format!("{field_name} exceeds {max_chars} characters")));
+    }
+    if value.chars().any(|character| {
+        character.is_control() && character != '\t' && (!allow_newlines || character != '\n')
+    }) {
+        return Err(bad(format!(
+            "{field_name} contains unsupported control characters"
+        )));
+    }
+    if value.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(value.to_owned()))
+    }
+}
+
+async fn list_projects(
+    State(state): State<AppState>,
+    Extension(permit): Extension<AdminPermit>,
+    Query(params): Query<ProjectListParams>,
+) -> ApiResult {
+    let _permit = permit;
+    let limit = params
+        .limit
+        .unwrap_or(DEFAULT_PROJECT_PAGE_SIZE)
+        .clamp(1, MAX_PROJECT_PAGE_SIZE);
+    if params
+        .cursor
+        .as_deref()
+        .is_some_and(|cursor| !super::valid_site(cursor))
+    {
+        return Err(bad("invalid project cursor"));
+    }
+
+    let mut records = state
+        .catalog
+        .list_projects(params.cursor.as_deref(), (limit + 1) as i64)
+        .await
+        .map_err(internal)?;
+    let has_more = records.len() > limit;
+    if has_more {
+        let _ = records.pop();
+    }
+
+    let root = state.root.clone();
+    let storage_lock = state.storage_lock.clone();
+    let slugs: Vec<String> = records.iter().map(|record| record.slug.clone()).collect();
+    let summaries = tokio::task::spawn_blocking(move || {
+        let _guard = storage_lock.lock().map_err(internal)?;
+        slugs
+            .iter()
+            .map(|slug| storage::site_summary(&root, slug).map_err(internal))
+            .collect::<Result<Vec<_>, ApiError>>()
+    })
+    .await
+    .map_err(internal)??;
+
+    let items: Vec<Value> = records
+        .into_iter()
+        .zip(summaries)
+        .map(|(record, summary)| project_value(record, summary))
+        .collect();
+    let next_cursor = if has_more {
+        items
+            .last()
+            .and_then(|item| item.get("slug"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    } else {
+        None
+    };
+
+    Ok(Json(json!({
+        "items": items,
+        "pagination": {
+            "limit": limit,
+            "next_cursor": next_cursor
+        }
+    })))
+}
+
+async fn get_project(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    Extension(permit): Extension<AdminPermit>,
+) -> ApiResult {
+    let _permit = permit;
+    let _ = site_path(&state, &slug)?;
+    let record = state
+        .catalog
+        .get_project(&slug)
+        .await
+        .map_err(internal)?
+        .ok_or_else(missing)?;
+
+    let root = state.root.clone();
+    let storage_lock = state.storage_lock.clone();
+    let summary_slug = slug.clone();
+    let summary = tokio::task::spawn_blocking(move || {
+        let _guard = storage_lock.lock().map_err(internal)?;
+        storage::site_summary(&root, &summary_slug).map_err(internal)
+    })
+    .await
+    .map_err(internal)??;
+
+    Ok(Json(json!({ "project": project_value(record, summary) })))
+}
+
+async fn update_project(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    Extension(permit): Extension<AdminPermit>,
+    Json(payload): Json<UpdateProjectRequest>,
+) -> ApiResult {
+    let _permit = permit;
+    let _ = site_path(&state, &slug)?;
+    if payload.display_name.is_none() && payload.description.is_none() {
+        return Err(bad("provide display_name or description"));
+    }
+
+    let display_name = payload
+        .display_name
+        .map(|value| normalize_project_field(value, 80, false, "display_name"))
+        .transpose()?;
+    let description = payload
+        .description
+        .map(|value| normalize_project_field(value, 500, true, "description"))
+        .transpose()?;
+
+    let record = state
+        .catalog
+        .update_project(&slug, display_name, description)
+        .await
+        .map_err(internal)?
+        .ok_or_else(missing)?;
+
+    let root = state.root.clone();
+    let storage_lock = state.storage_lock.clone();
+    let summary_slug = slug.clone();
+    let summary = tokio::task::spawn_blocking(move || {
+        let _guard = storage_lock.lock().map_err(internal)?;
+        storage::site_summary(&root, &summary_slug).map_err(internal)
+    })
+    .await
+    .map_err(internal)??;
+
+    Ok(Json(json!({ "project": project_value(record, summary) })))
 }
 
 pub(super) fn api_router(state: AppState) -> Router {
     Router::new()
+        .route("/api/v1/projects", get(list_projects))
+        .route(
+            "/api/v1/projects/{slug}",
+            get(get_project)
+                .patch(update_project)
+                .layer(DefaultBodyLimit::max(MAX_PROJECT_METADATA_BODY)),
+        )
         .route("/sites/{site}/deployments", post(deploy).get(history))
         .route("/sites/{site}/rollback/{id}", post(rollback))
         .route("/usage", get(usage))

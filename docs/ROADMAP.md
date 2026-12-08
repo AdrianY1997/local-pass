@@ -29,7 +29,8 @@ Objetivo: PaaS propia, con núcleo en Rust, primero en WSL2 y después Linux ded
 - GAP-010: CERRADO e integrado en `main` mediante PR #6 (squash `26dc31d`); CI y prueba real WSL2 confirmaron usuario dedicado, instalación, restart/stop/start y persistencia de releases.
 - GAP-009: CERRADO CON ALCANCE ACOTADO e integrado en `main` mediante PR #7; CI 39/39 y smoke de seguridad, deploy y systemd validados en WSL2. TLS y controles de ingress quedan para fase de dominios.
 - GAP-007 cerrado con alcance acotado: PR #8 separa configuración, seguridad, ZIP, storage/GC, API, gateway y observabilidad en módulos. `observability.rs` instala un subscriber `tracing` JSON para lifecycle/deploy/rollback/GC/storage, sin secretos. CI 40/40 y validación WSL2 completa, incluido systemd restart/stop/start y persistencia.
-- Siguiente: GAP-011 (catálogo SQLite, migraciones y contrato frontend).
+- GAP-011: validación funcional completa en WSL2 sobre `feat/gap-011-sqlite-catalog`; PR #9 listo para revisión, todavía sin merge. fmt/check, 48/48 tests, Clippy, build release, smoke HTTP/seguridad, reconciliación legacy 6/6 con SHA-256 intacto, backup verificable, instalación systemd y `systemd-smoke.sh` aprobados. Persistencia de SQLite y release confirmada tras restart y stop/start. CI [run 47993598816](https://github.com/AdrianY1997/local-pass/actions/runs/47993598816) verde para HEAD `cca7bd6`. Falta aprobación/revisión formal; mantener loopback.
+- GAP-013: NO INICIADO por decisión del operador. No crear rama, commits ni implementación hasta nueva instrucción.
 - No publicar este prototipo en Internet.
 
 ## Seguimiento
