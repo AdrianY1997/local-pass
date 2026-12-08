@@ -34,3 +34,14 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - Servidor ejecutado con `PAAS_DATA_DIR=/opt/local-paas/deployments`; `scripts/smoke.sh` correcto, identificador `smoke-1796687533-25037`.
 - Prueba manual del gateway con `Host: smoke-1796685555-22173.localhost:8080`: HTTP 404 esperado.
 - Alcance pendiente: stress de archivos ZIP grandes y semántica explícita de entradas con nombres duplicados (GAP-012). No se ha probado corte eléctrico ni recuperación tras crash (GAP-004).
+
+
+## 2026-12-08 — GAP-004, durabilidad y recuperación
+
+### GitHub Actions — PR #3
+
+- Rama `hardening/crash-recovery-durability`, commit `c13cce05151eb2fda0667b3a83e717c5d3edf383`.
+- Workflow [Rust CI](https://github.com/AdrianY1997/local-pass/actions/runs/47950713823): verde.
+- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo test --locked` (22/22), Clippy con `-D warnings`, build y smoke HTTP: correctos.
+- Smoke: `OK: deploy, history, rejected archive, auth, rollback`.
+- Validación manual en WSL2, bloqueo real entre procesos y reinicio con el directorio persistente: pendientes del operador. No fusionar todavía.
