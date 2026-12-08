@@ -125,3 +125,10 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 
 - Rama `feat/systemd-service`: unidad endurecida, usuario dedicado, `LoadCredential=api-token`, soporte `CREDENTIALS_DIRECTORY/api-token`, SIGTERM graceful, instalador y smoke de restart/stop/start con comprobación de release persistente.
 - Validación automática y WSL2 pendientes; consultar `docs/SYSTEMD.md`.
+
+### GitHub Actions — PR #6
+
+- Commit `5d03104236ea41a79ae071aea4a321c3dde288f2`.
+- Workflow [run 47968040091](https://github.com/AdrianY1997/local-pass/actions/runs/47968040091): verde.
+- `bash -n` de ambos scripts, `systemd-analyze verify`, fmt, check, 36/36 tests, Clippy, build y smoke HTTP aprobados.
+- Validación manual de instalación, identidad del servicio, credencial systemd y persistencia en WSL2 pendiente.
