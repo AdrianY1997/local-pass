@@ -1,6 +1,6 @@
 # GAP-004 — Durabilidad y recuperación
 
-Estado: implementación en `hardening/crash-recovery-durability`; pendiente de CI y validación manual en WSL2.
+Estado: CI aprobada (22/22) y validación WSL2 parcial aprobada; bloqueo multiproceso y persistencia después de un reinicio posterior al deploy pendientes.
 
 ## Exclusión de instancia
 
@@ -43,7 +43,9 @@ La suite incluye pruebas para:
 - Mantener offline un site con puntero corrupto.
 - Rechazar un puntero a una release incompleta.
 
-## Validación requerida
+## Validación WSL2
+
+CI y pruebas unitarias están aprobadas. El operador confirmó arranque/recovery log y smoke (`smoke-1796689475-5614`), pero aún no ha ejecutado el bloqueo entre dos procesos ni un reinicio entre las lecturas BEFORE y AFTER. Completar estos pasos antes de integrar.
 
 En WSL2, detener el servidor anterior antes de actualizar:
 
@@ -70,12 +72,12 @@ En otra terminal, con el token exportado, ejecutar:
 bash scripts/smoke.sh
 ```
 
-Comprobar también el bloqueo entre procesos, arrancando una segunda instancia con el mismo `PAAS_DATA_DIR` (debe fallar sin abrir listeners):
+Con el primer servidor todavía activo, comprobar el bloqueo entre procesos, arrancando una segunda instancia con el mismo `PAAS_DATA_DIR` (debe fallar sin abrir listeners):
 
 ```bash
 PAAS_TOKEN="$PAAS_TOKEN" PAAS_DATA_DIR="$PAAS_DATA_DIR" cargo run --locked
 ```
 
-Después de detener el proceso principal con Ctrl+C, volver a arrancarlo con el mismo directorio y comprobar que el historial y el gateway conservan el mismo `current`.
+Para verificar persistencia, ejecutar primero el smoke y guardar el ID del sitio y `current` en `/tmp` desde la segunda terminal. Después detener el primer servidor con Ctrl+C, volver a arrancarlo con el mismo directorio y consultar `current` desde la segunda terminal. Exigir que ambos valores sean no vacíos e idénticos; comprobar también el gateway. No comparar dos consultas consecutivas contra el mismo proceso.
 
 Esta validación de reinicio normal no prueba pérdida de energía ni durabilidad física del dispositivo. Una prueba de corte abrupto controlado requiere un entorno descartable y una estrategia de inyección de fallos; no debe ejecutarse sobre los datos reales del usuario.
