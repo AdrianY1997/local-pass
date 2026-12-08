@@ -513,7 +513,10 @@ pub(super) fn collect_garbage_with_limits(
     Ok(report)
 }
 
-pub(super) fn collect_garbage(root: &FsPath, pending_release: Option<(&str, &str)>) -> io::Result<GcReport> {
+pub(super) fn collect_garbage(
+    root: &FsPath,
+    pending_release: Option<(&str, &str)>,
+) -> io::Result<GcReport> {
     collect_garbage_with_limits(
         root,
         pending_release,
