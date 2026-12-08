@@ -7,8 +7,8 @@ use security::{AdminPermit, SecurityState};
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Extension, FromRequest, Path, Request, State},
-    http::{header, Method, StatusCode},
-    middleware::{self},
+    http::{header, uri::Authority, Method, StatusCode},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
