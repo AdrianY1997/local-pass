@@ -34,10 +34,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y curl jq zip
 
-      - name: Validate systemd unit and scripts
-        run: |
-          bash -n scripts/install-systemd.sh scripts/systemd-smoke.sh
-          systemd-analyze verify packaging/systemd/local-paas.service
+      - name: Validate systemd shell scripts
+        run: bash -n scripts/install-systemd.sh scripts/systemd-smoke.sh
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -53,6 +51,11 @@ jobs:
 
       - name: Build server
         run: cargo build --locked
+
+      - name: Validate systemd unit
+        run: |
+          sudo install -D -m 0755 target/debug/local-paas /usr/local/bin/local-paas
+          systemd-analyze verify packaging/systemd/local-paas.service
 
       - name: Run API smoke test
         shell: bash
