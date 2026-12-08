@@ -766,7 +766,7 @@ mod tests {
             bytes[central + 44],
             bytes[central + 45],
         ]) as usize;
-        assert_eq!(&bytes[local..local + 4], b"PK\\x03\\x04");
+        assert_eq!(&bytes[local..local + 4], b"PK\x03\x04");
         let local_name_len = u16::from_le_bytes([bytes[local + 26], bytes[local + 27]]) as usize;
         assert_eq!(local_name_len, old.len());
         assert_eq!(
