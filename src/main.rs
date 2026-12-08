@@ -1158,7 +1158,10 @@ mod tests {
         let mut parsed = zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
         let first_name = parsed.by_index(0).unwrap().name().to_owned();
         let second_name = parsed.by_index(1).unwrap().name().to_owned();
-        assert_eq!(first_name, second_name, "fixture must contain duplicate names");
+        assert_eq!(
+            first_name, second_name,
+            "fixture must contain duplicate names"
+        );
         drop(parsed);
 
         let error = unpack(Bytes::from(bytes), &target).unwrap_err();
