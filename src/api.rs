@@ -84,6 +84,13 @@ async fn garbage_collect(
         let _storage_guard = state.storage_lock.lock().map_err(internal)?;
         let _release_guard = state.release_lock.blocking_write();
         let report = storage::collect_garbage(&state.root, None).map_err(internal)?;
+        tracing::info!(
+            event = "storage.gc.completed",
+            removed_releases = report.removed_releases,
+            freed_bytes = report.freed_bytes,
+            host_over_quota = report.host_over_quota,
+            over_quota_sites = report.over_quota_sites.len(),
+        );
         Ok(Json(json!({
             "removed_releases": report.removed_releases,
             "freed_bytes": report.freed_bytes,
@@ -154,12 +161,23 @@ async fn deploy(
             if let Err(err) = storage::activate(&path, &id) {
                 if !err.pointer_updated {
                     if let Err(cleanup) = fs::remove_dir_all(&release) {
-                        eprintln!("failed to clean unpublished release {id}: {cleanup}");
+                        tracing::error!(
+                            event = "deployment.cleanup.failed",
+                            release = %id,
+                            error = %cleanup,
+                        );
                     } else if let Err(sync_error) = storage::sync_dir(&releases) {
-                        eprintln!("failed to sync release cleanup for {id}: {sync_error}");
+                        tracing::error!(
+                            event = "deployment.cleanup_sync.failed",
+                            release = %id,
+                            error = %sync_error,
+                        );
                     }
                 } else {
-                    eprintln!("activation of release {id} is visible but not confirmed durable; retaining release");
+                    tracing::warn!(
+                        event = "deployment.activation_not_confirmed_durable",
+                        release = %id,
+                    );
                 }
                 return Err(internal(err.source));
             }
@@ -174,10 +192,21 @@ async fn deploy(
                 Err(error) => {
                     // Publication succeeded. Keep the deployment successful and
                     // report the cleanup failure in the server log for retry.
-                    eprintln!("post-deploy garbage collection failed: {error}");
+                    tracing::warn!(
+                        event = "storage.post_deploy_gc.failed",
+                        error = %error,
+                    );
                 }
             }
 
+            tracing::info!(
+                event = "deployment.completed",
+                site = %site,
+                release = %id,
+                unpacked_bytes = unpacked,
+                gc_removed_releases = removed_releases,
+                gc_freed_bytes = freed_bytes,
+            );
             Ok(Json(json!({
                 "site": site,
                 "release": id,
@@ -189,9 +218,17 @@ async fn deploy(
         })();
         if result.is_err() && staging.exists() {
             if let Err(cleanup) = fs::remove_dir_all(&staging) {
-                eprintln!("failed to clean staging directory {}: {cleanup}", staging.display());
+                tracing::error!(
+                    event = "deployment.staging_cleanup.failed",
+                    staging = %staging.display(),
+                    error = %cleanup,
+                );
             } else if let Err(sync_error) = storage::sync_dir(&path) {
-                eprintln!("failed to sync staging cleanup for {}: {sync_error}", staging.display());
+                tracing::error!(
+                    event = "deployment.staging_cleanup_sync.failed",
+                    staging = %staging.display(),
+                    error = %sync_error,
+                );
             }
         }
         result
@@ -250,6 +287,11 @@ async fn rollback(
         }
         let _release_guard = state.release_lock.blocking_write();
         storage::activate(&path, &id).map_err(|err| internal(err.source))?;
+        tracing::info!(
+            event = "deployment.rollback.completed",
+            site = %site,
+            release = %id,
+        );
         Ok(Json(json!({"site": site, "current": id})))
     })
     .await
