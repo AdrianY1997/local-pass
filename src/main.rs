@@ -487,7 +487,10 @@ fn collect_garbage_with_limits(
 
     let mut by_site: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (index, record) in records.iter().enumerate() {
-        by_site.entry(record.site_name.clone()).or_default().push(index);
+        by_site
+            .entry(record.site_name.clone())
+            .or_default()
+            .push(index);
     }
 
     // First apply count-based retention. Always preserve the active release,
@@ -558,10 +561,7 @@ fn collect_garbage_with_limits(
             .iter()
             .enumerate()
             .filter(|(_, record)| {
-                !record.deleted
-                    && !record.active
-                    && !record.pending
-                    && !record.protected_site
+                !record.deleted && !record.active && !record.pending && !record.protected_site
             })
             .map(|(index, _)| index)
             .collect();
@@ -593,10 +593,7 @@ fn collect_garbage_with_limits(
     Ok(report)
 }
 
-fn collect_garbage(
-    root: &FsPath,
-    pending_release: Option<(&str, &str)>,
-) -> io::Result<GcReport> {
+fn collect_garbage(root: &FsPath, pending_release: Option<(&str, &str)>) -> io::Result<GcReport> {
     collect_garbage_with_limits(
         root,
         pending_release,
@@ -798,7 +795,6 @@ fn unpack_with_limit(body: Bytes, target: &FsPath, max_unpacked: u64) -> Result<
 async fn health() -> Json<Value> {
     Json(json!({"status": "ok"}))
 }
-
 
 async fn usage(
     State(state): State<AppState>,
@@ -1269,7 +1265,6 @@ mod tests {
         target
     }
 
-
     fn create_test_release(site: &FsPath, content: &str, modified_secs: u64) -> String {
         let id = Uuid::new_v4().to_string();
         let release = site.join("releases").join(&id);
@@ -1277,12 +1272,9 @@ mod tests {
         fs::write(release.join("index.html"), content).unwrap();
         File::open(&release)
             .unwrap()
-            .set_times(
-                std::fs::FileTimes::new().set_modified(
-                    std::time::UNIX_EPOCH
-                        + std::time::Duration::from_secs(modified_secs),
-                ),
-            )
+            .set_times(std::fs::FileTimes::new().set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified_secs),
+            ))
             .unwrap();
         id
     }
@@ -1727,7 +1719,6 @@ mod tests {
             .starts_with(".staging-")));
     }
 
-
     #[test]
     fn directory_size_counts_files_and_rejects_symlinks() {
         let dir = TestDir::new();
@@ -1762,7 +1753,10 @@ mod tests {
 
         assert_eq!(report.removed_releases, 1);
         assert!(!site.join("releases").join(&releases[0]).exists());
-        assert!(site.join("releases").join(releases.last().unwrap()).exists());
+        assert!(site
+            .join("releases")
+            .join(releases.last().unwrap())
+            .exists());
         assert_eq!(fs::read_dir(site.join("releases")).unwrap().count(), 5);
         assert_eq!(current(&site).unwrap(), *releases.last().unwrap());
     }
@@ -1793,8 +1787,7 @@ mod tests {
         let active = create_test_release(&site, "abcd", 3);
         set_test_current(&site, &active);
 
-        let report =
-            collect_garbage_with_limits(&dir.0, None, 5, 8, 100).unwrap();
+        let report = collect_garbage_with_limits(&dir.0, None, 5, 8, 100).unwrap();
 
         assert_eq!(report.removed_releases, 1);
         assert!(!site.join("releases").join(first).exists());
@@ -1816,8 +1809,7 @@ mod tests {
         set_test_current(&site_a, &active_a);
         set_test_current(&site_b, &active_b);
 
-        let report =
-            collect_garbage_with_limits(&dir.0, None, 5, 100, 12).unwrap();
+        let report = collect_garbage_with_limits(&dir.0, None, 5, 100, 12).unwrap();
 
         assert_eq!(report.removed_releases, 1);
         assert_eq!(report.host_usage_bytes, 12);
