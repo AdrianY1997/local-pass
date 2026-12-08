@@ -17,9 +17,16 @@ site_get() { curl --noproxy '*' -fsS --resolve "$site.localhost:8081:127.0.0.1" 
 zip_site 1
 first=$(request -H 'Content-Type: application/zip' --data-binary "@$work/1.zip" "$api/deployments" | jq -er .release)
 site_get | grep -q version-1
+project_api="http://127.0.0.1:8080/api/v1/projects/$site"
+project=$(request "$project_api")
+[[ "$(jq -er .project.slug <<< "$project")" == "$site" ]]
+[[ "$(jq -er .project.current_release <<< "$project")" == "$first" ]]
 zip_site 2
 second=$(request -H 'Content-Type: application/zip' --data-binary "@$work/2.zip" "$api/deployments" | jq -er .release)
 site_get | grep -q version-2
+project=$(request "$project_api")
+[[ "$(jq -er .project.current_release <<< "$project")" == "$second" ]]
+[[ "$(jq -er .project.release_count <<< "$project")" == "2" ]]
 [[ "$(request "$api/deployments" | jq -er .current)" == "$second" ]]
 # A rejected archive must not change the live release.
 printf 'not a ZIP' > "$work/bad.zip"
@@ -31,4 +38,6 @@ status=$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' -X POST "$api/rol
 [[ "$status" == 401 ]]
 request -X POST "$api/rollback/$first" | jq -e --arg first "$first" '.current == $first' >/dev/null
 site_get | grep -q version-1
-printf 'OK: deploy, history, rejected archive, auth, rollback (%s)\n' "$site"
+project=$(request "$project_api")
+[[ "$(jq -er .project.current_release <<< "$project")" == "$first" ]]
+printf 'OK: deploy, history, catalog, rejected archive, auth, rollback (%s)\n' "$site"
