@@ -16,7 +16,7 @@ Repositorio: AdrianY1997/local-pass, rama main. Nombre del producto provisional:
 - PR #2 (hardening/zip-gateway-validation) fusionado en main; endurecimiento ZIP/gateway validado en CI y WSL2.
 - PR #3 (hardening/crash-recovery-durability) fusionado en main; GAP-004 cerrado con alcance acotado. WSL2 confirmó flock, persistencia de current tras reinicio del proceso y gateway correcto; no se probó corte eléctrico.
 - PR #4 (hardening/zip-streaming-duplicate-tests) fusionado en main, squash 5351b8dede1841b21971217906002a23b2b4a362; GAP-012 cerrado con alcance acotado. WSL2 27/27, fmt/check/Clippy/smoke y CI verdes.
-- PR #5 (hardening/storage-quotas-gc) abierto como borrador. Implementa cuotas, reserva de disco, retención y GC; CI run 47961226427 verde, 36/36 tests, fmt/check/Clippy/build/smoke. WSL2 pendiente. No fusionar hasta validación manual y revisión de la semántica de GC.
+- PR #5 (hardening/storage-quotas-gc) abierto como borrador. Implementa cuotas, reserva de disco, retención y GC; CI run 47962041440 verde, 36/36 tests, fmt/check/Clippy/build/smoke. WSL2 pendiente. No fusionar hasta validación manual y revisión de la semántica de GC.
 - Valores iniciales: 512 MiB por sitio, 10 GiB global, 1 GiB de espacio libre reservado y hasta 5 releases retenidas por sitio. Son constantes del prototipo, no configuración de producción.
 - Próxima brecha después de GAP-005: GAP-010 (systemd), GAP-009 (seguridad de red), GAP-007 (modularización/configuración/tracing) y GAP-011 (catálogo/SQLite).
 
