@@ -132,3 +132,30 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - Workflow [run 47968040091](https://github.com/AdrianY1997/local-pass/actions/runs/47968040091): verde.
 - `bash -n` de ambos scripts, `systemd-analyze verify`, fmt, check, 36/36 tests, Clippy, build y smoke HTTP aprobados.
 - Validación manual de instalación, identidad del servicio, credencial systemd y persistencia en WSL2 pendiente.
+
+## 2026-12-07 — GAP-007, validación completa WSL2
+
+### Compilación, pruebas y observabilidad
+
+- Rama `refactor/gap-007-modules-config-tracing`, commit validado inicialmente `a050ae6c0e7a5d693f29acf5d0213a0102248ae5`.
+- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo test --locked` (40/40), `cargo clippy --locked --all-targets --all-features -- -D warnings` y `cargo build --locked`: correctos.
+- `scripts/smoke.sh`: deploy, historial, ZIP rechazado, autenticación y rollback correctos (`smoke-1796702187-25256`).
+- `scripts/security-smoke.sh`: Host allowlist, same-origin, Bearer y códigos de seguridad correctos.
+- Logs JSON observados: `process.started`, `storage.recovery.completed`, `server.listeners.bound`, `deployment.completed` (dos despliegues), `deployment.rollback.completed`, `storage.gc.completed` y `process.stopped`. El subscriber no mostró tokens ni cuerpos HTTP.
+- GC manual correcto: 0 releases eliminadas y 0 bytes liberados; resultado esperado sin releases excedentes.
+
+### Recuperación de proceso
+
+- Se detuvo el proceso de prueba con Ctrl+C; Axum completó graceful shutdown y se registró `process.stopped`.
+- Se reinició con el mismo `PAAS_DATA_DIR` temporal; `storage.recovery.completed` indicó 0 staging eliminados, 0 punteros temporales y 0 sitios inválidos.
+- El operador confirmó que el historial y el gateway respondían tras el reinicio.
+
+### Instalación y validación systemd
+
+- `cargo build --release --locked`: correcto.
+- `sudo bash scripts/install-systemd.sh`: instalado y activo como usuario dedicado `local-paas`.
+- `GET /usage` autenticado con la credencial systemd: correcto.
+- Un primer `systemd-smoke.sh` chocó con una instancia manual que todavía ocupaba los puertos 8080/8081; se identificó y detuvo esa instancia. No se modificó el código por ese incidente.
+- Repetición de `sudo bash scripts/systemd-smoke.sh`: correcta. Salida final: `OK: dedicated user, systemd restart, stop/start and release persistence (smoke-1796702678-441)`.
+- Se verificaron deploy, historial, ZIP rechazado, auth, rollback, restart, stop/start y conservación del release activo y del gateway.
+- Alcance: validación de proceso y ciclo de vida systemd en WSL2. No prueba corte eléctrico, fallo físico de almacenamiento ni disponibilidad 24/7 del host.
