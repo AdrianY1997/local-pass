@@ -36,11 +36,10 @@ Otra terminal: exportar el mismo token, ejecutar `bash scripts/smoke.sh`. Despu�
 
 ## Próximo lote
 
-1. Validar `hardening/crash-recovery-durability` en CI y WSL2: fmt, check, tests, Clippy, smoke, segundo proceso rechazado y reinicio conservando el `current`.
-2. Si todo pasa, integrar GAP-004 y actualizar `GAPS.md`/`VALIDATION_LOG.md`.
-3. GAP-012: prueba de ZIP multi-MiB y semántica de entradas duplicadas.
-4. GAP-010: unidad systemd con usuario dedicado y arranque/parada/reinicio.
-5. GAP-009: threat model, timeouts, secretos y seguridad de red.
-6. GAP-007: modularización/configuración/tracing; después GAP-011 SQLite y contrato frontend.
+1. GAP-012: prueba de ZIP multi-MiB y semántica de entradas duplicadas.
+2. GAP-005: cuotas, retención y GC seguro de releases.
+3. GAP-010: unidad systemd con usuario dedicado y arranque/parada/reinicio.
+4. GAP-009: threat model, timeouts, secretos y seguridad de red.
+5. GAP-007: modularización/configuración/tracing; después GAP-011 SQLite y contrato frontend.
 
 Consultar ROADMAP.md y GAPS.md antes de modificar el alcance.
