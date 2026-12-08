@@ -2,7 +2,7 @@
 
 Fecha: 2026-12-08. Alcance: auditoría de v0.1, endurecimiento inicial y preparación de CI previo a v0.2.0.
 
-Estados: PENDIENTE, IMPLEMENTADO / VALIDACIÓN PENDIENTE, CERRADO (evidencia registrada), CERRADO CON ALCANCE ACOTADO. Una revisión estática no sustituye pruebas ejecutadas.
+Estados: PENDIENTE, IMPLEMENTADO / VALIDACIÓN PENDIENTE, CERRADO (evidencia registrada), CERRADO CON ALCANCE ACOTADO. El threat model vigente está en [THREAT_MODEL.md](THREAT_MODEL.md). Una revisión estática no sustituye pruebas ejecutadas.
 
 | ID | Prioridad | Brecha | Estado | Criterio de cierre |
 |---|---|---|---|---|
