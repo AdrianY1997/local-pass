@@ -248,3 +248,14 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - Smoke final del operador: `OK: dedicated user, systemd restart, stop/start and catalog/release persistence (smoke-1796707154-17429)`.
 - PR #9 pasa de Draft a Ready for review. No hay aprobación formal registrada ni reviewer solicitado; el merge queda pendiente de la revisión requerida. Esta inspección interna no se registra como aprobación de GitHub.
 - Punto de parada solicitado: GAP-013 permanece NO INICIADO; no se creó rama, commit ni implementación para esa etapa.
+
+
+## 2026-12-08 — GAP-011 integrado en main
+
+- El operador autorizó explícitamente el merge del PR #9.
+- GitHub fusionó PR #9 mediante squash: [PR #9](https://github.com/AdrianY1997/local-pass/pull/9).
+- Commit de integración en `main`: `069221bfc31d92016eb549f916f0e7d78c77ab8b`; padre: `b3f2b7ddff9a169fc42ab267976efc1a19ad132c`.
+- Verificación posterior: PR cerrado y `merged=true`; HEAD de `main` coincide con el commit de integración.
+- CI pre-merge para HEAD `09f48b0`: [run 47994373189](https://github.com/AdrianY1997/local-pass/actions/runs/47994373189), success.
+- CI post-merge para el commit `069221b`: [run 47994795976](https://github.com/AdrianY1997/local-pass/actions/runs/47994795976); estaba en ejecución al registrar esta nota.
+- GAP-011 queda integrado y cerrado con alcance acotado. GAP-013 permanece NO INICIADO, sin rama, commits ni implementación.
