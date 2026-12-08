@@ -151,7 +151,8 @@ async fn deploy(
                 storage::sync_dir(&releases).map_err(internal)?;
                 return Err(storage_full());
             }
-            let free_after_extract = storage::available_disk_bytes(&state.root).map_err(internal)?;
+            let free_after_extract =
+                storage::available_disk_bytes(&state.root).map_err(internal)?;
             if free_after_extract < storage::MIN_FREE_DISK_BYTES {
                 fs::remove_dir_all(&release).map_err(internal)?;
                 storage::sync_dir(&releases).map_err(internal)?;
