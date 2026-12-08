@@ -53,10 +53,13 @@ git fetch origin
 git switch feat/gap-011-sqlite-catalog
 git pull --ff-only origin feat/gap-011-sqlite-catalog
 
+cargo fmt --all
 cargo check
 cargo fmt --all -- --check
-cargo test
-cargo clippy --all-targets --all-features -- -D warnings
+cargo check --locked
+cargo test --locked
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo build --locked
 ```
 
 El primer `cargo check` debe actualizar `Cargo.lock`. Comprueba que solo contiene la resolución de dependencias esperada:
@@ -70,15 +73,16 @@ Después guarda y sube el lockfile:
 
 ```bash
 git add Cargo.lock
+git add -u
 git commit -m "build: lock SQLx SQLite dependencies"
-git push origin feat/gap-011-sqlite-catalog
+git push -u origin feat/gap-011-sqlite-catalog
 ```
 
 No instalar esta rama sobre systemd todavía. Primero deben pasar CI, las pruebas locales y una revisión del diff. Para la validación final se usará un directorio temporal y después el directorio persistente del servicio, con copia de seguridad antes de cualquier cambio de datos.
 
 ### Criterios pendientes
 
-1. Confirmar compilación y 47+ pruebas, según las nuevas pruebas que compile Cargo.
+1. Confirmar compilación y 48 pruebas esperadas (40 existentes + 8 nuevas).
 2. Corregir cualquier fallo de API/SQLx/Clippy.
 3. Confirmar CI verde con `--locked`.
 4. Probar importación de sitios existentes y reinicio conservando SQLite y releases.
