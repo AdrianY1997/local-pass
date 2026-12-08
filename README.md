@@ -12,8 +12,9 @@ Diseñado para Linux/WSL2 y pruebas locales de un solo administrador.
 - Token de administrador, límites de ZIP (32 MiB comprimidos, 128 MiB expandidos, 5000 entradas), extracción por streaming, validación de rutas y rechazo de enlaces simbólicos/archivos especiales.
 - **Endurecimiento ZIP y durabilidad integrados:** ZIP 9.0.5, rechazo de entradas duplicadas, recuperación fail-closed, lock multiproceso y fsync. PR #4 validado en WSL2 (27/27) y CI.
 - **GAP-005 integrado en main:** cuotas de 512 MiB/sitio y 10 GiB/host, reserva de 1 GiB, retención de hasta cinco releases, GC manual/automático y endpoints de uso. CI y WSL2 36/36, fmt/check/Clippy y smoke aprobados.
-- **GAP-010 en desarrollo:** PR #6 añade servicio systemd, usuario dedicado, credencial protegida y apagado graceful; pendiente de validación WSL2.
-- **No apto para Internet:** HTTP sin TLS, sin autenticación multiusuario, rate limits, backups ni endurecimiento de producción. Los límites de almacenamiento son defaults fijos del prototipo. No ejecuta builds ni código de los ZIP. No hay Docker, GitHub, SSR ni dashboard todavía. No soporta fallback SPA, URLs de versiones públicas ni deploy previews aún.
+- **GAP-010 integrado:** servicio systemd con usuario dedicado, credencial protegida, apagado graceful e instalador. CI y smoke completo de restart/stop/start y persistencia aprobados en WSL2.
+- **GAP-009 en validación:** Host allowlist para API, defensa básica DNS rebinding/Origin, Bearer comparado sin early-exit por byte, rate limit global, timeout de body ZIP y gateway, gateway con puerto exacto.
+- **No apto para Internet:** HTTP sin TLS, sin autenticación multiusuario, sin backups ni endurecimiento de producción. El rate limit actual es global y local, no distribuido. No abrir puertos del router/firewall. Los límites de almacenamiento son defaults fijos del prototipo. No ejecuta builds ni código de los ZIP. No hay Docker, GitHub, SSR ni dashboard todavía. No soporta fallback SPA, URLs de versiones públicas ni deploy previews aún.
 
 ## WSL2 (Ubuntu)
 
