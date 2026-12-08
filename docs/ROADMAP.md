@@ -28,7 +28,8 @@ Objetivo: PaaS propia, con núcleo en Rust, primero en WSL2 y después Linux ded
 - GAP-005: cerrado con alcance acotado e integrado en `main` mediante PR #5; CI y WSL2 36/36, fmt/check/Clippy, `/usage`, `/gc` y smoke aprobados.
 - GAP-010: CERRADO e integrado en `main` mediante PR #6 (squash `26dc31d`); CI y prueba real WSL2 confirmaron usuario dedicado, instalación, restart/stop/start y persistencia de releases.
 - GAP-009: CERRADO CON ALCANCE ACOTADO e integrado en `main` mediante PR #7; CI 39/39 y smoke de seguridad, deploy y systemd validados en WSL2. TLS y controles de ingress quedan para fase de dominios.
-- Siguiente: GAP-007 (modularización/tracing) y GAP-011 (catálogo/SQLite).
+- GAP-007 en progreso: PR #8 extrae primero la configuración de runtime; continuará con módulos de seguridad, archivo, storage, API y gateway, y tracing estructurado.
+- Después: GAP-011 (catálogo/SQLite).
 - No publicar este prototipo en Internet.
 
 ## Seguimiento
