@@ -1,12 +1,14 @@
 mod config;
+mod security;
 
 use config::Config;
+use security::{AdminPermit, SecurityState};
 
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Extension, FromRequest, Path, Request, State},
-    http::{header, uri::Authority, HeaderMap, Method, StatusCode},
-    middleware::{self, Next},
+    http::{header, Method, StatusCode},
+    middleware::{self},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -18,10 +20,9 @@ use std::{
     io::{self, Cursor, Read, Write},
     path::{Component, Path as FsPath, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, SystemTime},
 };
-use subtle::ConstantTimeEq;
-use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore};
+use tokio::sync::RwLock;
 use tower::ServiceExt;
 use tower_http::services::ServeDir;
 use uuid::Uuid;
@@ -29,38 +30,19 @@ use uuid::Uuid;
 const MAX_UPLOAD: usize = 32 * 1024 * 1024;
 const MAX_UNPACKED: u64 = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 5000;
-const MAX_ADMIN_IN_FLIGHT: usize = 4;
-const MAX_ADMIN_REQUESTS_PER_MINUTE: usize = 120;
 const UPLOAD_BODY_TIMEOUT: Duration = Duration::from_secs(60);
 const GATEWAY_DISPATCH_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RETAINED_RELEASES: usize = 5;
 const MAX_SITE_STORAGE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_HOST_STORAGE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 const MIN_FREE_DISK_BYTES: u64 = 1024 * 1024 * 1024;
-type AdminPermit = Arc<OwnedSemaphorePermit>;
 type ApiError = (StatusCode, String);
 type ApiResult = Result<Json<Value>, ApiError>;
-
-struct AdminRateLimit {
-    window_started: Instant,
-    requests: usize,
-}
-
-impl AdminRateLimit {
-    fn new() -> Self {
-        Self {
-            window_started: Instant::now(),
-            requests: 0,
-        }
-    }
-}
 
 #[derive(Clone)]
 struct AppState {
     root: PathBuf,
-    token: Arc<str>,
-    admission: Arc<Semaphore>,
-    rate_limit: Arc<Mutex<AdminRateLimit>>,
+    security: SecurityState,
     storage_lock: Arc<Mutex<()>>,
     release_lock: Arc<RwLock<()>>,
 }
@@ -95,125 +77,6 @@ fn valid_release(id: &str) -> bool {
         .map(|u| u.to_string() == id)
         .unwrap_or(false)
 }
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    bool::from(left.ct_eq(right))
-}
-
-fn authorized(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
-    let supplied = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "));
-    if supplied
-        .map(|candidate| constant_time_eq(candidate.as_bytes(), state.token.as_bytes()))
-        .unwrap_or(false)
-    {
-        Ok(())
-    } else {
-        Err((StatusCode::UNAUTHORIZED, "invalid token".into()))
-    }
-}
-
-fn take_admin_rate_limit(state: &AppState) -> Result<(), u64> {
-    let now = Instant::now();
-    let mut limit = state
-        .rate_limit
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let elapsed = now.saturating_duration_since(limit.window_started);
-    if elapsed >= Duration::from_secs(60) {
-        limit.window_started = now;
-        limit.requests = 0;
-    }
-    if limit.requests >= MAX_ADMIN_REQUESTS_PER_MINUTE {
-        let remaining = Duration::from_secs(60).saturating_sub(elapsed);
-        return Err(remaining.as_secs().max(1));
-    }
-    limit.requests += 1;
-    Ok(())
-}
-
-// Authenticate and admit requests before Axum extracts the potentially large body.
-async fn admin_guard(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
-    if let Err(retry_after) = take_admin_rate_limit(&state) {
-        let mut response = (
-            StatusCode::TOO_MANY_REQUESTS,
-            "administrative rate limit exceeded",
-        )
-            .into_response();
-        if let Ok(value) = header::HeaderValue::from_str(&retry_after.to_string()) {
-            response.headers_mut().insert(header::RETRY_AFTER, value);
-        }
-        return response;
-    }
-    if let Err(error) = authorized(&state, request.headers()) {
-        return error.into_response();
-    }
-    let permit = match state.admission.clone().try_acquire_owned() {
-        Ok(permit) => Arc::new(permit),
-        Err(_) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "administrative capacity reached",
-            )
-                .into_response();
-        }
-    };
-    request.extensions_mut().insert(permit);
-    next.run(request).await
-}
-
-fn api_host(headers: &HeaderMap) -> Option<String> {
-    let mut values = headers.get_all(header::HOST).iter();
-    let value = values.next()?;
-    if values.next().is_some() {
-        return None;
-    }
-    let authority = value.to_str().ok()?.parse::<Authority>().ok()?;
-    if authority.as_str().contains('@') || authority.port_u16() != Some(8080) {
-        return None;
-    }
-    let host = authority.host().to_ascii_lowercase();
-    matches!(host.as_str(), "localhost" | "127.0.0.1").then_some(host)
-}
-
-fn same_origin_or_no_origin(headers: &HeaderMap, host: &str) -> bool {
-    let mut values = headers.get_all(header::ORIGIN).iter();
-    let Some(value) = values.next() else {
-        return true;
-    };
-    if values.next().is_some() {
-        return false;
-    }
-    let Ok(origin) = value.to_str() else {
-        return false;
-    };
-    origin == format!("http://{host}:8080")
-}
-
-async fn api_request_guard(request: Request, next: Next) -> Response {
-    let Some(host) = api_host(request.headers()) else {
-        return StatusCode::MISDIRECTED_REQUEST.into_response();
-    };
-    if !same_origin_or_no_origin(request.headers(), &host) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let mut response = next.run(request).await;
-    response.headers_mut().insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        header::HeaderValue::from_static("nosniff"),
-    );
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        header::HeaderValue::from_static("no-store"),
-    );
-    response.headers_mut().insert(
-        header::HeaderName::from_static("referrer-policy"),
-        header::HeaderValue::from_static("no-referrer"),
-    );
-    response
-}
-
 // Bound upload-body time independently of deploy execution: a timed-out body
 // must not leave a detached blocking deployment running in the background.
 struct TimedBytes(Bytes);
@@ -1199,10 +1062,10 @@ fn api_router(state: AppState) -> Router {
         .route("/sites/{site}/rollback/{id}", post(rollback))
         .route("/usage", get(usage))
         .route("/gc", post(garbage_collect))
-        .route_layer(middleware::from_fn_with_state(state.clone(), admin_guard))
+        .route_layer(middleware::from_fn_with_state(state.clone(), security::admin_guard))
         .route("/health", get(health))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD))
-        .layer(middleware::from_fn(api_request_guard))
+        .layer(middleware::from_fn(security::api_request_guard))
         .with_state(state)
 }
 
@@ -1255,9 +1118,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let state = AppState {
         root,
-        token: Arc::from(token),
-        admission: Arc::new(Semaphore::new(MAX_ADMIN_IN_FLIGHT)),
-        rate_limit: Arc::new(Mutex::new(AdminRateLimit::new())),
+        security: SecurityState::new(token),
         storage_lock: Arc::new(Mutex::new(())),
         release_lock: Arc::new(RwLock::new(())),
     };
@@ -1310,9 +1171,7 @@ mod tests {
     fn test_state(dir: &TestDir) -> AppState {
         AppState {
             root: dir.0.clone(),
-            token: Arc::from(TOKEN),
-            admission: Arc::new(Semaphore::new(MAX_ADMIN_IN_FLIGHT)),
-            rate_limit: Arc::new(Mutex::new(AdminRateLimit::new())),
+            security: SecurityState::new(TOKEN.to_owned()),
             storage_lock: Arc::new(Mutex::new(())),
             release_lock: Arc::new(RwLock::new(())),
         }
@@ -1601,9 +1460,10 @@ mod tests {
         let dir = TestDir::new();
         let state = test_state(&dir);
         let _held = state
+            .security
             .admission
             .clone()
-            .acquire_many_owned(MAX_ADMIN_IN_FLIGHT as u32)
+            .acquire_many_owned(security::MAX_ADMIN_IN_FLIGHT as u32)
             .await
             .unwrap();
         let api = api_router(state);
@@ -2068,12 +1928,12 @@ mod tests {
 
     #[test]
     fn bearer_token_comparison_checks_all_bytes_and_exact_length() {
-        assert!(constant_time_eq(TOKEN.as_bytes(), TOKEN.as_bytes()));
+        assert!(security::constant_time_eq(TOKEN.as_bytes(), TOKEN.as_bytes()));
         let mut wrong = TOKEN.as_bytes().to_vec();
         let last = wrong.len() - 1;
         wrong[last] ^= 1;
-        assert!(!constant_time_eq(TOKEN.as_bytes(), &wrong));
-        assert!(!constant_time_eq(
+        assert!(!security::constant_time_eq(TOKEN.as_bytes(), &wrong));
+        assert!(!security::constant_time_eq(
             &TOKEN.as_bytes()[..TOKEN.len() - 1],
             TOKEN.as_bytes()
         ));
@@ -2125,8 +1985,8 @@ mod tests {
         let dir = TestDir::new();
         let state = test_state(&dir);
         {
-            let mut limit = state.rate_limit.lock().unwrap();
-            limit.requests = MAX_ADMIN_REQUESTS_PER_MINUTE;
+            let mut limit = state.security.rate_limit.lock().unwrap();
+            limit.requests = security::MAX_ADMIN_REQUESTS_PER_MINUTE;
         }
         let response = api_router(state)
             .oneshot(request(Method::GET, "/usage", Body::empty(), true))
