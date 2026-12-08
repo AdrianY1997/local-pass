@@ -133,6 +133,21 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - `bash -n` de ambos scripts, `systemd-analyze verify`, fmt, check, 36/36 tests, Clippy, build y smoke HTTP aprobados.
 - Validación manual de instalación, identidad del servicio, credencial systemd y persistencia en WSL2 pendiente.
 
+## GAP-011 — validación local WSL2 de compilación y regresión
+
+- Rama: `feat/gap-011-sqlite-catalog`.
+- Commit consolidado y subido: `7307b6416e7076e5dbefaa5d6de77e54530fc660`.
+- `git diff --check`: correcto antes del commit.
+- `cargo fmt --all` y `cargo fmt --all -- --check`: correctos.
+- `cargo check --locked`: correcto.
+- `cargo test --locked`: 48/48 pruebas, 0 fallos, 0 ignoradas.
+- `cargo clippy --locked --all-targets --all-features -- -D warnings`: correcto.
+- `cargo build --release --locked`: correcto.
+- Commit `7307b64` incluye `Cargo.lock` actualizado y formato de `src/api.rs`, `src/catalog.rs`, `src/main.rs` y `src/storage.rs`.
+- `apps/` quedó sin seguimiento y fuera del commit. El stash `backup-local-catalog-before-gap011-fix` conserva la versión anterior síncrona de la prueba de permisos; no se aplicó.
+- CI aún no ejecutado: `.github/workflows/ci.yml` escucha `push` a `main` y `pull_request`, no pushes a ramas feature. Se requiere PR Draft para dispararlo.
+- Pendiente: `scripts/smoke.sh`, `scripts/security-smoke.sh`, reconciliación legacy sobre copia de datos y persistencia SQLite/release a través de systemd. No se ha instalado GAP-011 en el servicio ni modificado el directorio de datos estable.
+
 ## 2026-12-07 — GAP-007, validación completa WSL2
 
 ### Compilación, pruebas y observabilidad
