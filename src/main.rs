@@ -1154,8 +1154,14 @@ mod tests {
     fn unpack_rejects_duplicate_file_entries_without_overwriting() {
         let dir = TestDir::new();
         let target = extracted_target(&dir);
-        let error = unpack(Bytes::from(duplicate_path_archive()), &target).unwrap_err();
+        let bytes = duplicate_path_archive();
+        let mut parsed = zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
+        let first_name = parsed.by_index(0).unwrap().name().to_owned();
+        let second_name = parsed.by_index(1).unwrap().name().to_owned();
+        assert_eq!(first_name, second_name, "fixture must contain duplicate names");
+        drop(parsed);
 
+        let error = unpack(Bytes::from(bytes), &target).unwrap_err();
         assert_eq!(error.0, StatusCode::BAD_REQUEST);
         assert_eq!(fs::read(target.join("index.html")).unwrap(), b"first");
     }
