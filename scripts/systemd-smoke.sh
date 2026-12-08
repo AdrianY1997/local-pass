@@ -24,7 +24,7 @@ api() {
 }
 wait_health() {
   for _ in $(seq 1 30); do
-    if curl --noproxy '*' -fsS http://127.0.0.1:8080/health >/dev/null; then
+    if curl --noproxy '*' -fsS http://127.0.0.1:8080/health >/dev/null 2>&1; then
       return 0
     fi
     sleep 1
@@ -46,6 +46,13 @@ check_gateway() {
   exit 1
 }
 
+# A previous test attempt may have exhausted StartLimitBurst even though
+# every stop was clean. Clear only the historical rate-limit counter so this
+# deliberate test run can start from a known state.
+systemctl reset-failed "$UNIT"
+if ! systemctl is-active --quiet "$UNIT"; then
+  systemctl start "$UNIT"
+fi
 wait_health
 SMOKE_OUTPUT="$(bash "$PROJECT_ROOT/scripts/smoke.sh")"
 printf '%s\n' "$SMOKE_OUTPUT"
