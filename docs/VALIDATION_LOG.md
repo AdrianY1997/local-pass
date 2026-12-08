@@ -110,3 +110,18 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - Probar `GET /usage` y `POST /gc` autenticados; comprobar que el uso y el espacio libre se informan.
 - Confirmar que el GC preserva el sitio activo y que la reserva de espacio libre se comporta correctamente en el disco WSL2.
 - GAP-005 no se cierra ni se fusiona hasta completar esta validación.
+
+
+## 2026-12-08 — GAP-005 validación manual WSL2 y merge
+
+- Operador cambió a `hardening/storage-quotas-gc`, commit `44490ee4705e7acf8a5724bb95ccf26decf774de`; working tree solo tenía `apps/` sin seguimiento, preservado.
+- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo test --locked` (36/36) y `cargo clippy --locked --all-targets --all-features -- -D warnings`: aprobados.
+- `GET /usage`: 911 bytes contabilizados, 1 TiB aproximadamente libres, cuotas 512 MiB/sitio y 10 GiB/host; lista de sitios y releases reportada.
+- `POST /gc`: éxito, 0 releases eliminadas, 0 bytes liberados, sin sitios sobre cuota (resultado esperado dado el uso actual).
+- `bash scripts/smoke.sh`: aprobado (`smoke-1796694978-13109`).
+- PR #5 fusionado por squash: `bd8965ce8385155f47dd088f05ea3e5af5d11cb4`.
+
+## 2026-12-08 — GAP-010, servicio systemd
+
+- Rama `feat/systemd-service`: unidad endurecida, usuario dedicado, `LoadCredential=api-token`, soporte `CREDENTIALS_DIRECTORY/api-token`, SIGTERM graceful, instalador y smoke de restart/stop/start con comprobación de release persistente.
+- Validación automática y WSL2 pendientes; consultar `docs/SYSTEMD.md`.
