@@ -79,7 +79,7 @@ async fn shutdown_signal() {
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     observability::init();
     tracing::info!(event = "process.started");
     let config = Config::load()?;
