@@ -149,8 +149,10 @@ La interfaz debe poder conectarse a Rust sin reescribir su capa de presentación
 | `POST /sites/{site}/deployments` | Bearer; Content-Type: application/zip; body binario → `{site, release, url}`. |
 | `GET /sites/{site}/deployments` | Bearer → `{site, current, releases: string[]}`. UUID ordenados lexicográficamente, no por fecha. |
 | `POST /sites/{site}/rollback/{id}` | Bearer → `{site, current}`. id = UUID canónico. |
+| `GET /usage` | Bearer → `{host_used_bytes, host_quota_bytes, free_bytes, reserved_free_bytes, max_site_storage_bytes, max_retained_releases, sites[]}`. |
+| `POST /gc` | Bearer → `{removed_releases, freed_bytes, host_used_bytes, host_quota_bytes, host_over_quota, over_quota_sites[]}`. |
 
-API: `127.0.0.1:8080`; gateway: `http://{site}.localhost:8081/`. Nombre de sitio: 1–63 caracteres ASCII minúsculos, números y guiones; sin guion inicial/final. Respuestas de error pueden ser texto plano, no siempre JSON.
+API: `127.0.0.1:8080`; gateway: `http://{site}.localhost:8081/`. La API `/usage` y la acción `/gc` forman parte del lote GAP-005; el dashboard puede mostrar bytes usados/cuota y ofrecer “Ejecutar limpieza” con confirmación. Nombre de sitio: 1–63 caracteres ASCII minúsculos, números y guiones; sin guion inicial/final. Respuestas de error pueden ser texto plano, no siempre JSON.
 
 ### Implementación propuesta
 
