@@ -38,7 +38,7 @@ fn internal(err: impl std::fmt::Display) -> ApiError {
     (StatusCode::INTERNAL_SERVER_ERROR, "storage error".into())
 }
 fn missing() -> ApiError {
-    (StatusCode::NOT_FOUND, "site or release not found".into())
+    (StatusCode::NOT_FOUND, "site, project or release not found".into())
 }
 fn valid_site(site: &str) -> bool {
     !site.is_empty()
