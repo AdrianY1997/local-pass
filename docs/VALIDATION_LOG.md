@@ -53,3 +53,12 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - El operador consultó `current` y obtuvo `06e893f8-73b6-4891-9304-46b36ef66b29`; el gateway mostró `<h1>version-1</h1>`.
 - **No cuenta como prueba de persistencia tras reinicio:** el transcript no muestra una parada y un segundo arranque entre las lecturas BEFORE y AFTER; ambas consultas se realizaron mientras el servidor seguía arriba.
 - **Pendiente:** intentar una segunda instancia con el mismo directorio de datos y comprobar que falla por `flock`; guardar BEFORE, detener/reiniciar el servidor y consultar AFTER en el proceso nuevo.
+
+### WSL2 — validación manual completada por el operador
+
+- Arranque con `PAAS_DATA_DIR=/opt/local-paas/deployments`: recuperación informó 0 staging abandonados, 0 punteros temporales y 0 sitios offline.
+- `scripts/smoke.sh`: correcto, sitio `smoke-1796689475-5614`; deploy, history, ZIP rechazado, auth y rollback.
+- Exclusión multiproceso: segunda instancia ejecutada con el mismo directorio de datos terminó con `WouldBlock: another local-paas process already owns PAAS_DATA_DIR`; el operador confirmó `OK: segunda instancia rechazada`.
+- Persistencia tras reinicio del proceso: el operador guardó `current=06e893f8-73b6-4891-9304-46b36ef66b29`, reinició el proceso y obtuvo el mismo UUID; comparación no vacía aprobada.
+- Gateway tras el reinicio: HTTP respondió `<h1>version-1</h1>`.
+- Alcance: reinicio normal del proceso y exclusión de instancia validados. No es una prueba de corte eléctrico, pérdida abrupta de energía ni fallo físico del almacenamiento.
