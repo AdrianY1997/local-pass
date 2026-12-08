@@ -337,6 +337,12 @@ fn unpack(body: Bytes, target: &FsPath) -> Result<(), ApiError> {
 
 fn unpack_with_limit(body: Bytes, target: &FsPath, max_unpacked: u64) -> Result<(), ApiError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(body)).map_err(|_| bad("invalid ZIP"))?;
+    if archive.has_duplicate_names() {
+        return Err(bad("duplicate ZIP path"));
+    }
+    archive
+        .validate_header_consistency()
+        .map_err(|_| bad("inconsistent ZIP entry metadata"))?;
     if archive.len() > MAX_ENTRIES {
         return Err(bad("too many ZIP entries"));
     }
@@ -761,7 +767,7 @@ mod tests {
             bytes[central + 44],
             bytes[central + 45],
         ]) as usize;
-        assert_eq!(&bytes[local..local + 4], b"PK\x03\x04");
+        assert_eq!(&bytes[local..local + 4], b"PK\\x03\\x04");
         let local_name_len = u16::from_le_bytes([bytes[local + 26], bytes[local + 27]]) as usize;
         assert_eq!(local_name_len, old.len());
         assert_eq!(
@@ -771,6 +777,18 @@ mod tests {
         );
         bytes[local + 30..local + 30 + local_name_len].copy_from_slice(new.as_bytes());
         bytes[central + 46..central + 46 + old.len()].copy_from_slice(new.as_bytes());
+    }
+
+    fn patch_central_entry_name(bytes: &mut [u8], old: &str, new: &str) {
+        assert_eq!(old.len(), new.len());
+        let central = central_entry_offset(bytes, old);
+        bytes[central + 46..central + 46 + old.len()].copy_from_slice(new.as_bytes());
+    }
+
+    fn inconsistent_header_archive() -> Vec<u8> {
+        let mut bytes = archive_bytes(&[("index.html", "content")]);
+        patch_central_entry_name(&mut bytes, "index.html", "other.html");
+        bytes
     }
 
     fn duplicate_path_archive() -> Vec<u8> {
@@ -1160,18 +1178,22 @@ mod tests {
         let dir = TestDir::new();
         let target = extracted_target(&dir);
         let bytes = duplicate_path_archive();
-        let mut parsed = zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
-        let first_name = parsed.by_index(0).unwrap().name().to_owned();
-        let second_name = parsed.by_index(1).unwrap().name().to_owned();
-        assert_eq!(
-            first_name, second_name,
-            "fixture must contain duplicate names"
-        );
-        drop(parsed);
+        let parsed = zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
+        assert!(parsed.has_duplicate_names(), "fixture must contain duplicate names");
 
         let error = unpack(Bytes::from(bytes), &target).unwrap_err();
         assert_eq!(error.0, StatusCode::BAD_REQUEST);
-        assert_eq!(fs::read(target.join("index.html")).unwrap(), b"first");
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn unpack_rejects_mismatched_local_and_central_names() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let error = unpack(Bytes::from(inconsistent_header_archive()), &target).unwrap_err();
+
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
     }
 
     #[tokio::test]
