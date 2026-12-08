@@ -9,7 +9,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Cursor, Read, Write},
     path::{Component, Path as FsPath, PathBuf},
     sync::{Arc, Mutex},
@@ -94,25 +94,222 @@ async fn admin_guard(State(state): State<AppState>, mut request: Request, next: 
     next.run(request).await
 }
 
+fn invalid_data(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn release_is_complete(site: &FsPath, id: &str) -> bool {
+    if !valid_release(id) {
+        return false;
+    }
+    let releases = site.join("releases");
+    let Ok(releases_meta) = fs::symlink_metadata(&releases) else {
+        return false;
+    };
+    if !releases_meta.file_type().is_dir() {
+        return false;
+    }
+    let release = releases.join(id);
+    let Ok(release_meta) = fs::symlink_metadata(&release) else {
+        return false;
+    };
+    if !release_meta.file_type().is_dir() {
+        return false;
+    }
+    fs::symlink_metadata(release.join("index.html"))
+        .map(|meta| meta.file_type().is_file())
+        .unwrap_or(false)
+}
+
 fn current(site: &FsPath) -> io::Result<String> {
-    let id = fs::read_to_string(site.join("current"))?;
-    if valid_release(&id) {
+    let pointer = site.join("current");
+    let metadata = fs::symlink_metadata(&pointer)?;
+    if !metadata.file_type().is_file() {
+        return Err(invalid_data("release pointer is not a regular file"));
+    }
+    let id = fs::read_to_string(pointer)?;
+    if release_is_complete(site, &id) {
         Ok(id)
     } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid release pointer",
-        ))
+        Err(invalid_data("release pointer is invalid or incomplete"))
     }
 }
-fn activate(site: &FsPath, id: &str) -> io::Result<()> {
+
+struct ActivationError {
+    source: io::Error,
+    pointer_updated: bool,
+}
+
+fn activate(site: &FsPath, id: &str) -> Result<(), ActivationError> {
     let temp = site.join(format!(".current-{}", Uuid::new_v4()));
-    fs::write(&temp, id)?;
-    if let Err(err) = fs::rename(&temp, site.join("current")) {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|source| ActivationError {
+            source,
+            pointer_updated: false,
+        })?;
+
+    if let Err(source) = file.write_all(id.as_bytes()) {
+        drop(file);
         let _ = fs::remove_file(&temp);
-        return Err(err);
+        return Err(ActivationError {
+            source,
+            pointer_updated: false,
+        });
     }
-    Ok(())
+    if let Err(source) = file.sync_all() {
+        drop(file);
+        let _ = fs::remove_file(&temp);
+        return Err(ActivationError {
+            source,
+            pointer_updated: false,
+        });
+    }
+    drop(file);
+
+    if let Err(source) = fs::rename(&temp, site.join("current")) {
+        let _ = fs::remove_file(&temp);
+        return Err(ActivationError {
+            source,
+            pointer_updated: false,
+        });
+    }
+
+    // Once rename succeeds, the new pointer is visible. If directory fsync
+    // fails, retain the release: deleting it could leave current dangling.
+    sync_dir(site).map_err(|source| ActivationError {
+        source,
+        pointer_updated: true,
+    })
+}
+
+fn sync_dir(path: &FsPath) -> io::Result<()> {
+    File::open(path)?.sync_all()
+}
+
+fn create_dir_durable(path: &FsPath) -> io::Result<()> {
+    match fs::create_dir(path) {
+        Ok(()) => {
+            if let Some(parent) = path.parent() {
+                sync_dir(parent)?;
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            let metadata = fs::symlink_metadata(path)?;
+            if metadata.file_type().is_dir() {
+                Ok(())
+            } else {
+                Err(invalid_data("expected a real directory"))
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn sync_tree_dirs(path: &FsPath) -> io::Result<()> {
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            sync_tree_dirs(&entry.path())?;
+        } else if !file_type.is_file() {
+            return Err(invalid_data("unexpected non-regular file in staging release"));
+        }
+    }
+    sync_dir(path)
+}
+
+#[cfg(unix)]
+fn acquire_process_lock(root: &FsPath) -> io::Result<File> {
+    use std::os::fd::AsRawFd;
+
+    let lock = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(root.join(".local-paas.lock"))?;
+    // flock locks are released by the kernel when this file descriptor closes
+    // or the process exits, including after an unclean termination.
+    let result = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    sync_dir(root)?;
+    Ok(lock)
+}
+
+#[cfg(not(unix))]
+fn acquire_process_lock(_root: &FsPath) -> io::Result<File> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "process locking and durable directory sync require a Unix filesystem",
+    ))
+}
+
+#[derive(Default)]
+struct RecoveryReport {
+    removed_staging: usize,
+    removed_pointer_temps: usize,
+    invalid_sites: usize,
+}
+
+fn recover_data_dir(root: &FsPath) -> io::Result<RecoveryReport> {
+    let mut report = RecoveryReport::default();
+
+    for site_entry in fs::read_dir(root)? {
+        let site_entry = site_entry?;
+        if !site_entry.file_type()?.is_dir() {
+            continue;
+        }
+        let site = site_entry.path();
+        let mut changed = false;
+
+        for entry in fs::read_dir(&site)? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let file_type = entry.file_type()?;
+
+            if let Some(id) = name.strip_prefix(".staging-") {
+                if valid_release(id) && file_type.is_dir() {
+                    fs::remove_dir_all(entry.path())?;
+                    report.removed_staging += 1;
+                    changed = true;
+                }
+            } else if let Some(id) = name.strip_prefix(".current-") {
+                if valid_release(id) && file_type.is_file() {
+                    fs::remove_file(entry.path())?;
+                    report.removed_pointer_temps += 1;
+                    changed = true;
+                }
+            }
+        }
+
+        if changed {
+            sync_dir(&site)?;
+        }
+
+        match fs::symlink_metadata(site.join("current")) {
+            Ok(_) => {
+                if let Err(err) = current(&site) {
+                    report.invalid_sites += 1;
+                    eprintln!(
+                        "recovery: site {} has an invalid active release; leaving it offline: {err}",
+                        site.display()
+                    );
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                // A site without a committed pointer stays offline. Never
+                // guess an active release from directory ordering or timestamps.
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    Ok(report)
 }
 fn ensure_archive_dir(path: &FsPath) -> Result<(), ApiError> {
     match fs::create_dir_all(path) {
@@ -196,6 +393,7 @@ fn unpack(body: Bytes, target: &FsPath) -> Result<(), ApiError> {
                 out.write_all(&buffer[..count as usize]).map_err(internal)?;
                 written += count;
             }
+            out.sync_all().map_err(internal)?;
             Ok(written)
         })();
         match extraction {
@@ -229,23 +427,40 @@ async fn deploy(
         let _permit = permit;
         let _guard = state.storage_lock.lock().map_err(internal)?;
         let id = Uuid::new_v4().to_string();
+        create_dir_durable(&path).map_err(internal)?;
         let releases = path.join("releases");
-        fs::create_dir_all(&releases).map_err(internal)?;
+        create_dir_durable(&releases).map_err(internal)?;
         let staging = path.join(format!(".staging-{id}"));
-        fs::create_dir(&staging).map_err(internal)?;
+        create_dir_durable(&staging).map_err(internal)?;
         let result = (|| {
             unpack(body, &staging)?;
+            sync_tree_dirs(&staging).map_err(internal)?;
             let release = releases.join(&id);
             fs::rename(&staging, &release).map_err(internal)?;
+            // Persist both sides of the rename before publishing the pointer.
+            sync_dir(&path).map_err(internal)?;
+            sync_dir(&releases).map_err(internal)?;
             if let Err(err) = activate(&path, &id) {
-                if let Err(cleanup) = fs::remove_dir_all(&release) {
-                    eprintln!("failed to clean unpublished release {id}: {cleanup}");
+                if !err.pointer_updated {
+                    if let Err(cleanup) = fs::remove_dir_all(&release) {
+                        eprintln!("failed to clean unpublished release {id}: {cleanup}");
+                    } else if let Err(sync_error) = sync_dir(&releases) {
+                        eprintln!("failed to sync release cleanup for {id}: {sync_error}");
+                    }
+                } else {
+                    eprintln!("activation of release {id} is visible but not confirmed durable; retaining release");
                 }
-                return Err(internal(err));
+                return Err(internal(err.source));
             }
             Ok(Json(json!({"site": site, "release": id, "url": format!("http://{site}.localhost:8081/")})))
         })();
-        if result.is_err() { let _ = fs::remove_dir_all(&staging); }
+        if result.is_err() && staging.exists() {
+            if let Err(cleanup) = fs::remove_dir_all(&staging) {
+                eprintln!("failed to clean staging directory {}: {cleanup}", staging.display());
+            } else if let Err(sync_error) = sync_dir(&path) {
+                eprintln!("failed to sync staging cleanup for {}: {sync_error}", staging.display());
+            }
+        }
         result
     }).await.map_err(internal)?
 }
@@ -298,7 +513,7 @@ async fn rollback(
         if !path.join("releases").join(&id).join("index.html").is_file() {
             return Err(missing());
         }
-        activate(&path, &id).map_err(internal)?;
+        activate(&path, &id).map_err(|err| internal(err.source))?;
         Ok(Json(json!({"site": site, "current": id})))
     })
     .await
@@ -380,8 +595,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let root = PathBuf::from(std::env::var("PAAS_DATA_DIR").unwrap_or_else(|_| "data".into()));
     fs::create_dir_all(&root)?;
+    let root = fs::canonicalize(root)?;
+    let _process_lock = acquire_process_lock(&root).map_err(|err| {
+        if err.kind() == io::ErrorKind::WouldBlock {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "another local-paas process already owns PAAS_DATA_DIR",
+            )
+        } else {
+            err
+        }
+    })?;
+    let recovery = recover_data_dir(&root)?;
+    eprintln!(
+        "recovery: removed {} abandoned staging dirs and {} temporary pointers; {} sites left offline",
+        recovery.removed_staging, recovery.removed_pointer_temps, recovery.invalid_sites
+    );
     let state = AppState {
-        root: fs::canonicalize(root)?,
+        root,
         token: Arc::from(token),
         admission: Arc::new(Semaphore::new(MAX_ADMIN_IN_FLIGHT)),
         storage_lock: Arc::new(Mutex::new(())),
@@ -541,6 +772,103 @@ mod tests {
             builder = builder.header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
         }
         builder.body(body).unwrap()
+    }
+
+    #[test]
+    fn process_lock_rejects_a_second_instance() {
+        let dir = TestDir::new();
+        let first = acquire_process_lock(&dir.0).unwrap();
+        let second = acquire_process_lock(&dir.0).unwrap_err();
+        assert_eq!(second.kind(), io::ErrorKind::WouldBlock);
+        drop(first);
+        let third = acquire_process_lock(&dir.0).unwrap();
+        drop(third);
+    }
+
+    #[test]
+    fn recovery_removes_abandoned_staging_and_pointer_temps() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let releases = site.join("releases");
+        fs::create_dir_all(&releases).unwrap();
+        let active = Uuid::new_v4().to_string();
+        let active_dir = releases.join(&active);
+        fs::create_dir(&active_dir).unwrap();
+        fs::write(active_dir.join("index.html"), "active").unwrap();
+        fs::write(site.join("current"), &active).unwrap();
+
+        let staging = site.join(format!(".staging-{}", Uuid::new_v4()));
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join("partial"), "incomplete").unwrap();
+        let pointer_temp = site.join(format!(".current-{}", Uuid::new_v4()));
+        fs::write(&pointer_temp, Uuid::new_v4().to_string()).unwrap();
+
+        let report = recover_data_dir(&dir.0).unwrap();
+        assert_eq!(report.removed_staging, 1);
+        assert_eq!(report.removed_pointer_temps, 1);
+        assert_eq!(report.invalid_sites, 0);
+        assert!(!staging.exists());
+        assert!(!pointer_temp.exists());
+        assert_eq!(current(&site).unwrap(), active);
+    }
+
+    #[test]
+    fn recovery_never_guesses_an_active_release() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let releases = site.join("releases");
+        fs::create_dir_all(&releases).unwrap();
+        for contents in ["first", "second"] {
+            let release = releases.join(Uuid::new_v4().to_string());
+            fs::create_dir(&release).unwrap();
+            fs::write(release.join("index.html"), contents).unwrap();
+        }
+
+        let report = recover_data_dir(&dir.0).unwrap();
+        assert_eq!(report.invalid_sites, 0);
+        assert!(!site.join("current").exists());
+        assert_eq!(
+            current(&site).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(fs::read_dir(&releases).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn recovery_keeps_corrupt_pointer_offline_without_rollback_guess() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let releases = site.join("releases");
+        fs::create_dir_all(&releases).unwrap();
+        let release = releases.join(Uuid::new_v4().to_string());
+        fs::create_dir(&release).unwrap();
+        fs::write(release.join("index.html"), "valid-but-not-selected").unwrap();
+        fs::write(site.join("current"), "not-a-release-id").unwrap();
+
+        let report = recover_data_dir(&dir.0).unwrap();
+        assert_eq!(report.invalid_sites, 1);
+        assert_eq!(
+            fs::read_to_string(site.join("current")).unwrap(),
+            "not-a-release-id"
+        );
+        assert_eq!(
+            current(&site).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn current_rejects_a_pointer_to_an_incomplete_release() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let release = Uuid::new_v4().to_string();
+        fs::create_dir_all(site.join("releases").join(&release)).unwrap();
+        fs::write(site.join("current"), &release).unwrap();
+
+        assert_eq!(
+            current(&site).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[tokio::test]
