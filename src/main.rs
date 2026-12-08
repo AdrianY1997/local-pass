@@ -228,11 +228,14 @@ fn acquire_process_lock(root: &FsPath) -> io::Result<File> {
 
     let lock = OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(root.join(".local-paas.lock"))?;
     // flock locks are released by the kernel when this file descriptor closes
     // or the process exits, including after an unclean termination.
+    // SAFETY: the descriptor is valid for the duration of this call, and flock
+    // does not retain the descriptor after returning.
     let result = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if result != 0 {
         return Err(io::Error::last_os_error());
@@ -431,7 +434,8 @@ async fn deploy(
         let releases = path.join("releases");
         create_dir_durable(&releases).map_err(internal)?;
         let staging = path.join(format!(".staging-{id}"));
-        create_dir_durable(&staging).map_err(internal)?;
+        fs::create_dir(&staging).map_err(internal)?;
+        sync_dir(&path).map_err(internal)?;
         let result = (|| {
             unpack(body, &staging)?;
             sync_tree_dirs(&staging).map_err(internal)?;
