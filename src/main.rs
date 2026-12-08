@@ -1269,6 +1269,29 @@ mod tests {
         target
     }
 
+
+    fn create_test_release(site: &FsPath, content: &str, modified_secs: u64) -> String {
+        let id = Uuid::new_v4().to_string();
+        let release = site.join("releases").join(&id);
+        fs::create_dir_all(&release).unwrap();
+        fs::write(release.join("index.html"), content).unwrap();
+        File::open(&release)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new().set_modified(
+                    std::time::UNIX_EPOCH
+                        + std::time::Duration::from_secs(modified_secs),
+                ),
+            )
+            .unwrap();
+        id
+    }
+
+    fn set_test_current(site: &FsPath, id: &str) {
+        fs::create_dir_all(site).unwrap();
+        fs::write(site.join("current"), id).unwrap();
+    }
+
     fn prepare_gateway_site(dir: &TestDir) {
         let site = dir.0.join("demo");
         let release = Uuid::new_v4().to_string();
@@ -1702,6 +1725,182 @@ mod tests {
             .file_name()
             .to_string_lossy()
             .starts_with(".staging-")));
+    }
+
+
+    #[test]
+    fn directory_size_counts_files_and_rejects_symlinks() {
+        let dir = TestDir::new();
+        let release = dir.0.join("release");
+        fs::create_dir_all(release.join("assets")).unwrap();
+        fs::write(release.join("index.html"), "home").unwrap();
+        fs::write(release.join("assets/app.js"), "12345").unwrap();
+        assert_eq!(directory_size(&release).unwrap(), 9);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(dir.0.join("outside"), release.join("assets/link")).unwrap();
+            assert_eq!(
+                directory_size(&release).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+
+    #[test]
+    fn garbage_collection_retains_five_newest_releases_and_current() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let mut releases = Vec::new();
+        for second in 1..=6 {
+            releases.push(create_test_release(&site, "data", second));
+        }
+        set_test_current(&site, releases.last().unwrap());
+
+        let report = collect_garbage_with_limits(&dir.0, None, 5, u64::MAX, u64::MAX).unwrap();
+
+        assert_eq!(report.removed_releases, 1);
+        assert!(!site.join("releases").join(&releases[0]).exists());
+        assert!(site.join("releases").join(releases.last().unwrap()).exists());
+        assert_eq!(fs::read_dir(site.join("releases")).unwrap().count(), 5);
+        assert_eq!(current(&site).unwrap(), *releases.last().unwrap());
+    }
+
+    #[test]
+    fn garbage_collection_preserves_active_release_outside_retention_window() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let mut releases = Vec::new();
+        for second in 1..=6 {
+            releases.push(create_test_release(&site, "data", second));
+        }
+        set_test_current(&site, &releases[0]);
+
+        let report = collect_garbage_with_limits(&dir.0, None, 5, u64::MAX, u64::MAX).unwrap();
+
+        assert_eq!(report.removed_releases, 0);
+        assert!(site.join("releases").join(&releases[0]).exists());
+        assert_eq!(fs::read_dir(site.join("releases")).unwrap().count(), 6);
+    }
+
+    #[test]
+    fn garbage_collection_enforces_site_quota_without_removing_current() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let first = create_test_release(&site, "1234", 1);
+        let second = create_test_release(&site, "5678", 2);
+        let active = create_test_release(&site, "abcd", 3);
+        set_test_current(&site, &active);
+
+        let report =
+            collect_garbage_with_limits(&dir.0, None, 5, 8, 100).unwrap();
+
+        assert_eq!(report.removed_releases, 1);
+        assert!(!site.join("releases").join(first).exists());
+        assert!(site.join("releases").join(second).exists());
+        assert!(site.join("releases").join(&active).exists());
+        assert!(!report.over_quota_sites.iter().any(|name| name == "demo"));
+        assert_eq!(current(&site).unwrap(), active);
+    }
+
+    #[test]
+    fn garbage_collection_enforces_host_quota_across_sites() {
+        let dir = TestDir::new();
+        let site_a = dir.0.join("alpha");
+        let site_b = dir.0.join("bravo");
+        let old_a = create_test_release(&site_a, "1111", 1);
+        let active_a = create_test_release(&site_a, "2222", 2);
+        let old_b = create_test_release(&site_b, "3333", 3);
+        let active_b = create_test_release(&site_b, "4444", 4);
+        set_test_current(&site_a, &active_a);
+        set_test_current(&site_b, &active_b);
+
+        let report =
+            collect_garbage_with_limits(&dir.0, None, 5, 100, 12).unwrap();
+
+        assert_eq!(report.removed_releases, 1);
+        assert_eq!(report.host_usage_bytes, 12);
+        assert!(!report.host_over_quota);
+        assert!(!site_a.join("releases").join(old_a).exists());
+        assert!(site_a.join("releases").join(&active_a).exists());
+        assert!(site_b.join("releases").join(old_b).exists());
+        assert!(site_b.join("releases").join(&active_b).exists());
+    }
+
+    #[test]
+    fn garbage_collection_preserves_all_releases_when_current_is_invalid() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let first = create_test_release(&site, "first", 1);
+        let second = create_test_release(&site, "second", 2);
+        fs::write(site.join("current"), "not-a-release-id").unwrap();
+
+        let report = collect_garbage_with_limits(&dir.0, None, 1, 1, 1).unwrap();
+
+        assert_eq!(report.removed_releases, 0);
+        assert!(report.host_over_quota);
+        assert!(report.over_quota_sites.iter().any(|name| name == "demo"));
+        assert!(site.join("releases").join(first).exists());
+        assert!(site.join("releases").join(second).exists());
+    }
+
+    #[tokio::test]
+    async fn garbage_collection_waits_for_gateway_release_lease() {
+        let lock = Arc::new(RwLock::new(()));
+        let lease = lock.read().await;
+        let writer_lock = lock.clone();
+        let mut writer = tokio::spawn(async move {
+            let _guard = writer_lock.write().await;
+        });
+
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(25), &mut writer)
+                .await
+                .is_err(),
+            "GC writer must wait while a gateway request holds its read lease"
+        );
+        drop(lease);
+        tokio::time::timeout(std::time::Duration::from_secs(1), writer)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn usage_and_gc_endpoints_require_authentication() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let active = create_test_release(&site, "active", 1);
+        set_test_current(&site, &active);
+        let api = api_router(test_state(&dir));
+
+        let unauthorized = api
+            .clone()
+            .oneshot(request(Method::GET, "/usage", Body::empty(), false))
+            .await
+            .unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+        let usage_response = api
+            .clone()
+            .oneshot(request(Method::GET, "/usage", Body::empty(), true))
+            .await
+            .unwrap();
+        assert_eq!(usage_response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(usage_response.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["host_used_bytes"], 6);
+        assert_eq!(payload["host_quota_bytes"], MAX_HOST_STORAGE_BYTES);
+        assert_eq!(payload["sites"][0]["site"], "demo");
+
+        let gc_response = api
+            .oneshot(request(Method::POST, "/gc", Body::empty(), true))
+            .await
+            .unwrap();
+        assert_eq!(gc_response.status(), StatusCode::OK);
     }
 
     #[tokio::test]
