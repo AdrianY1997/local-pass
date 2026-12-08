@@ -10,7 +10,7 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn load() -> Result<Self, Box<dyn Error>> {
+    pub fn load() -> Result<Self, Box<dyn Error + Send + Sync>> {
         let token = if let Some(directory) = env::var_os("CREDENTIALS_DIRECTORY") {
             fs::read_to_string(PathBuf::from(directory).join("api-token"))?
         } else {
