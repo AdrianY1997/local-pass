@@ -1,6 +1,6 @@
 use axum::{
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Extension, Path, Request, State},
+    extract::{DefaultBodyLimit, Extension, FromRequest, Path, Request, State},
     http::{header, uri::Authority, HeaderMap, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -14,8 +14,9 @@ use std::{
     io::{self, Cursor, Read, Write},
     path::{Component, Path as FsPath, PathBuf},
     sync::{Arc, Mutex},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
+use subtle::ConstantTimeEq;
 use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore};
 use tower::ServiceExt;
 use tower_http::services::ServeDir;
@@ -25,6 +26,9 @@ const MAX_UPLOAD: usize = 32 * 1024 * 1024;
 const MAX_UNPACKED: u64 = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 5000;
 const MAX_ADMIN_IN_FLIGHT: usize = 4;
+const MAX_ADMIN_REQUESTS_PER_MINUTE: usize = 120;
+const UPLOAD_BODY_TIMEOUT: Duration = Duration::from_secs(60);
+const GATEWAY_DISPATCH_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RETAINED_RELEASES: usize = 5;
 const MAX_SITE_STORAGE_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_HOST_STORAGE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
@@ -33,11 +37,26 @@ type AdminPermit = Arc<OwnedSemaphorePermit>;
 type ApiError = (StatusCode, String);
 type ApiResult = Result<Json<Value>, ApiError>;
 
+struct AdminRateLimit {
+    window_started: Instant,
+    requests: usize,
+}
+
+impl AdminRateLimit {
+    fn new() -> Self {
+        Self {
+            window_started: Instant::now(),
+            requests: 0,
+        }
+    }
+}
+
 #[derive(Clone)]
 struct AppState {
     root: PathBuf,
     token: Arc<str>,
     admission: Arc<Semaphore>,
+    rate_limit: Arc<Mutex<AdminRateLimit>>,
     storage_lock: Arc<Mutex<()>>,
     release_lock: Arc<RwLock<()>>,
 }
@@ -72,18 +91,57 @@ fn valid_release(id: &str) -> bool {
         .map(|u| u.to_string() == id)
         .unwrap_or(false)
 }
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    bool::from(left.ct_eq(right))
+}
+
 fn authorized(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
-    let value = headers
+    let supplied = headers
         .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok());
-    if value.and_then(|v| v.strip_prefix("Bearer ")) == Some(state.token.as_ref()) {
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    if supplied
+        .map(|candidate| constant_time_eq(candidate.as_bytes(), state.token.as_bytes()))
+        .unwrap_or(false)
+    {
         Ok(())
     } else {
         Err((StatusCode::UNAUTHORIZED, "invalid token".into()))
     }
 }
+
+fn take_admin_rate_limit(state: &AppState) -> Result<(), u64> {
+    let now = Instant::now();
+    let mut limit = state
+        .rate_limit
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let elapsed = now.saturating_duration_since(limit.window_started);
+    if elapsed >= Duration::from_secs(60) {
+        limit.window_started = now;
+        limit.requests = 0;
+    }
+    if limit.requests >= MAX_ADMIN_REQUESTS_PER_MINUTE {
+        let remaining = Duration::from_secs(60).saturating_sub(elapsed);
+        return Err(remaining.as_secs().max(1));
+    }
+    limit.requests += 1;
+    Ok(())
+}
+
 // Authenticate and admit requests before Axum extracts the potentially large body.
 async fn admin_guard(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
+    if let Err(retry_after) = take_admin_rate_limit(&state) {
+        let mut response = (
+            StatusCode::TOO_MANY_REQUESTS,
+            "administrative rate limit exceeded",
+        )
+            .into_response();
+        if let Ok(value) = header::HeaderValue::from_str(&retry_after.to_string()) {
+            response.headers_mut().insert(header::RETRY_AFTER, value);
+        }
+        return response;
+    }
     if let Err(error) = authorized(&state, request.headers()) {
         return error.into_response();
     }
@@ -99,6 +157,83 @@ async fn admin_guard(State(state): State<AppState>, mut request: Request, next: 
     };
     request.extensions_mut().insert(permit);
     next.run(request).await
+}
+
+fn api_host(headers: &HeaderMap) -> Option<String> {
+    let mut values = headers.get_all(header::HOST).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let authority = value.to_str().ok()?.parse::<Authority>().ok()?;
+    if authority.as_str().contains('@') || authority.port_u16() != Some(8080) {
+        return None;
+    }
+    let host = authority.host().to_ascii_lowercase();
+    matches!(host.as_str(), "localhost" | "127.0.0.1").then_some(host)
+}
+
+fn same_origin_or_no_origin(headers: &HeaderMap, host: &str) -> bool {
+    let mut values = headers.get_all(header::ORIGIN).iter();
+    let Some(value) = values.next() else {
+        return true;
+    };
+    if values.next().is_some() {
+        return false;
+    }
+    let Ok(origin) = value.to_str() else {
+        return false;
+    };
+    origin == format!("http://{host}:8080")
+}
+
+async fn api_request_guard(request: Request, next: Next) -> Response {
+    let Some(host) = api_host(request.headers()) else {
+        return StatusCode::MISDIRECTED_REQUEST.into_response();
+    };
+    if !same_origin_or_no_origin(request.headers(), &host) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
+    response.headers_mut().insert(
+        header::HeaderName::from_static("referrer-policy"),
+        header::HeaderValue::from_static("no-referrer"),
+    );
+    response
+}
+
+// Bound upload-body time independently of deploy execution: a timed-out body
+// must not leave a detached blocking deployment running in the background.
+struct TimedBytes(Bytes);
+
+impl<S> FromRequest<S> for TimedBytes
+where
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        match tokio::time::timeout(UPLOAD_BODY_TIMEOUT, Bytes::from_request(request, state)).await {
+            Ok(Ok(bytes)) => Ok(Self(bytes)),
+            Ok(Err(rejection)) => Err(rejection.into_response()),
+            Err(_) => Err((StatusCode::REQUEST_TIMEOUT, "upload body timed out").into_response()),
+        }
+    }
+}
+
+async fn gateway_request_timeout(request: Request, next: Next) -> Response {
+    match tokio::time::timeout(GATEWAY_DISPATCH_TIMEOUT, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => StatusCode::GATEWAY_TIMEOUT.into_response(),
+    }
 }
 
 fn invalid_data(message: &str) -> io::Error {
@@ -850,8 +985,9 @@ async fn deploy(
     State(state): State<AppState>,
     Path(site): Path<String>,
     Extension(permit): Extension<AdminPermit>,
-    body: Bytes,
+    body: TimedBytes,
 ) -> ApiResult {
+    let body = body.0;
     let path = site_path(&state, &site)?;
     tokio::task::spawn_blocking(move || {
         // Retain admission even if the HTTP client disconnects during blocking work.
@@ -1020,10 +1156,8 @@ async fn serve_site(State(state): State<AppState>, request: Request) -> Response
     if authority.as_str().contains('@') {
         return (StatusCode::NOT_FOUND, "unknown site").into_response();
     }
-    if let Some((_, raw_port)) = authority.as_str().rsplit_once(':') {
-        if raw_port.parse::<u16>().ok() != Some(8081) {
-            return (StatusCode::NOT_FOUND, "unknown site").into_response();
-        }
+    if authority.port_u16() != Some(8081) {
+        return (StatusCode::NOT_FOUND, "unknown site").into_response();
     }
     let name = authority.host().to_ascii_lowercase();
     let Some(site) = name.strip_suffix(".localhost").filter(|s| valid_site(s)) else {
@@ -1064,11 +1198,15 @@ fn api_router(state: AppState) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), admin_guard))
         .route("/health", get(health))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD))
+        .layer(middleware::from_fn(api_request_guard))
         .with_state(state)
 }
 
 fn gateway_router(state: AppState) -> Router {
-    Router::new().fallback(serve_site).with_state(state)
+    Router::new()
+        .fallback(serve_site)
+        .layer(middleware::from_fn(gateway_request_timeout))
+        .with_state(state)
 }
 
 async fn shutdown_signal() {
@@ -1099,9 +1237,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var("PAAS_TOKEN").unwrap_or_default()
     };
     let token = token.trim().to_owned();
-    if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+    if !(32..=128).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(
-            "set PAAS_TOKEN or provide a valid systemd api-token credential (32+ alphanumeric characters)"
+            "set PAAS_TOKEN or provide a valid systemd api-token credential (32–128 alphanumeric characters)"
                 .into(),
         );
     }
@@ -1127,6 +1265,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         root,
         token: Arc::from(token),
         admission: Arc::new(Semaphore::new(MAX_ADMIN_IN_FLIGHT)),
+        rate_limit: Arc::new(Mutex::new(AdminRateLimit::new())),
         storage_lock: Arc::new(Mutex::new(())),
         release_lock: Arc::new(RwLock::new(())),
     };
@@ -1181,6 +1320,7 @@ mod tests {
             root: dir.0.clone(),
             token: Arc::from(TOKEN),
             admission: Arc::new(Semaphore::new(MAX_ADMIN_IN_FLIGHT)),
+            rate_limit: Arc::new(Mutex::new(AdminRateLimit::new())),
             storage_lock: Arc::new(Mutex::new(())),
             release_lock: Arc::new(RwLock::new(())),
         }
@@ -1339,7 +1479,10 @@ mod tests {
     }
 
     fn request(method: Method, uri: &str, body: Body, auth: bool) -> Request {
-        let mut builder = axum::http::Request::builder().method(method).uri(uri);
+        let mut builder = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "127.0.0.1:8080");
         if auth {
             builder = builder.header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
         }
@@ -1931,6 +2074,76 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn bearer_token_comparison_checks_all_bytes_and_exact_length() {
+        assert!(constant_time_eq(TOKEN.as_bytes(), TOKEN.as_bytes()));
+        let mut wrong = TOKEN.as_bytes().to_vec();
+        let last = wrong.len() - 1;
+        wrong[last] ^= 1;
+        assert!(!constant_time_eq(TOKEN.as_bytes(), &wrong));
+        assert!(!constant_time_eq(
+            &TOKEN.as_bytes()[..TOKEN.len() - 1],
+            TOKEN.as_bytes()
+        ));
+    }
+
+    #[tokio::test]
+    async fn api_rejects_dns_rebinding_and_cross_origin_requests() {
+        let dir = TestDir::new();
+        let api = api_router(test_state(&dir));
+
+        let mut wrong_host = request(Method::GET, "/health", Body::empty(), false);
+        wrong_host.headers_mut().insert(
+            header::HOST,
+            header::HeaderValue::from_static("attacker.example:8080"),
+        );
+        let response = api.clone().oneshot(wrong_host).await.unwrap();
+        assert_eq!(response.status(), StatusCode::MISDIRECTED_REQUEST);
+
+        let mut wrong_origin = request(Method::GET, "/health", Body::empty(), false);
+        wrong_origin.headers_mut().insert(
+            header::ORIGIN,
+            header::HeaderValue::from_static("http://attacker.example"),
+        );
+        let response = api.clone().oneshot(wrong_origin).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let mut same_origin = request(Method::GET, "/health", Body::empty(), false);
+        same_origin.headers_mut().insert(
+            header::ORIGIN,
+            header::HeaderValue::from_static("http://127.0.0.1:8080"),
+        );
+        let response = api.oneshot(same_origin).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .unwrap(),
+            "nosniff"
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_rate_limit_returns_retry_after() {
+        let dir = TestDir::new();
+        let state = test_state(&dir);
+        {
+            let mut limit = state.rate_limit.lock().unwrap();
+            limit.requests = MAX_ADMIN_REQUESTS_PER_MINUTE;
+        }
+        let response = api_router(state)
+            .oneshot(request(Method::GET, "/usage", Body::empty(), true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(response.headers().contains_key(header::RETRY_AFTER));
+    }
+
     #[tokio::test]
     async fn usage_and_gc_endpoints_require_authentication() {
         let dir = TestDir::new();
@@ -2002,6 +2215,8 @@ mod tests {
             "demo.localhost.evil:8081",
             "user@demo.localhost:8081",
             "demo.localhost:invalid",
+            "demo.localhost",
+            "demo.localhost:8082",
         ] {
             let response = gateway
                 .clone()
