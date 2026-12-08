@@ -45,3 +45,11 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - `cargo fmt --all -- --check`, `cargo check --locked`, `cargo test --locked` (22/22), Clippy con `-D warnings`, build y smoke HTTP: correctos.
 - Smoke: `OK: deploy, history, rejected archive, auth, rollback`.
 - Validación manual en WSL2, bloqueo real entre procesos y reinicio con el directorio persistente: pendientes del operador. No fusionar todavía.
+
+### WSL2 — primera validación manual parcial (7 dic 2026)
+
+- El operador arrancó el servidor con `PAAS_DATA_DIR=/opt/local-paas/deployments`; el log de recuperación indicó 0 staging abandonados, 0 punteros temporales y 0 sitios offline.
+- `scripts/smoke.sh`: correcto, sitio `smoke-1796689475-5614`; deploy, history, ZIP rechazado, auth y rollback.
+- El operador consultó `current` y obtuvo `06e893f8-73b6-4891-9304-46b36ef66b29`; el gateway mostró `<h1>version-1</h1>`.
+- **No cuenta como prueba de persistencia tras reinicio:** el transcript no muestra una parada y un segundo arranque entre las lecturas BEFORE y AFTER; ambas consultas se realizaron mientras el servidor seguía arriba.
+- **Pendiente:** intentar una segunda instancia con el mismo directorio de datos y comprobar que falla por `flock`; guardar BEFORE, detener/reiniciar el servidor y consultar AFTER en el proceso nuevo.
