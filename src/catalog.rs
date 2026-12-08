@@ -435,6 +435,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn database_file_is_created_with_private_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TestDir::new();
+        let path = dir.0.join("catalog.sqlite3");
+        let _catalog = Catalog::new(&path).unwrap();
+        let mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn database_path_rejects_symlinks() {
         use std::os::unix::fs::symlink;
 
