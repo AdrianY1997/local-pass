@@ -102,4 +102,4 @@ AFTER_START="$(current_release)"
 }
 check_gateway
 
-echo "OK: dedicated user, systemd restart, stop/start and release persistence ($SITE)"
+echo "OK: dedicated user, systemd restart, stop/start and catalog/release persistence ($SITE)"
