@@ -70,7 +70,7 @@ async fn serve_site(State(state): State<AppState>, request: Request) -> Response
     }
 }
 
-fn gateway_router(state: AppState) -> Router {
+pub(super) fn gateway_router(state: AppState) -> Router {
     Router::new()
         .fallback(serve_site)
         .layer(middleware::from_fn(gateway_request_timeout))
