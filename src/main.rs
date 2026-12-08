@@ -762,8 +762,7 @@ mod tests {
             bytes[central + 45],
         ]) as usize;
         assert_eq!(&bytes[local..local + 4], b"PK\x03\x04");
-        let local_name_len =
-            u16::from_le_bytes([bytes[local + 26], bytes[local + 27]]) as usize;
+        let local_name_len = u16::from_le_bytes([bytes[local + 26], bytes[local + 27]]) as usize;
         assert_eq!(local_name_len, old.len());
         bytes[local + 30..local + 30 + local_name_len].copy_from_slice(new.as_bytes());
         bytes[central + 46..central + 46 + old.len()].copy_from_slice(new.as_bytes());
@@ -1199,7 +1198,6 @@ mod tests {
             .to_string_lossy()
             .starts_with(".staging-")));
     }
-
 
     #[tokio::test]
     async fn gateway_serves_exact_local_authority() {
