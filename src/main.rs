@@ -1121,6 +1121,90 @@ mod tests {
         assert_eq!(error.0, StatusCode::BAD_REQUEST);
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
     }
+ 
+    #[test]
+    fn unpack_streams_multi_megabyte_entry_to_disk() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let mut state = 0x1234_5678u32;
+        let mut payload = String::with_capacity(3 * 1024 * 1024);
+        for _ in 0..(3 * 1024 * 1024) {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            payload.push((b'a' + (state % 26) as u8) as char);
+        }
+        let bytes = archive_bytes(&[("index.html", &payload)]);
+        assert!(payload.len() > 16 * 1024);
+        assert!(bytes.len() > 16 * 1024);
+
+        unpack(Bytes::from(bytes), &target).unwrap();
+
+        let extracted = fs::read(target.join("index.html")).unwrap();
+        assert_eq!(extracted, payload.as_bytes());
+    }
+
+    #[test]
+    fn unpack_enforces_total_unpacked_limit_across_entries() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let bytes = archive(&[("index.html", "123456"), ("asset.bin", "abcdef")]);
+        let error = unpack_with_limit(bytes, &target, 10).unwrap_err();
+
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(fs::read(target.join("index.html")).unwrap(), b"123456");
+        assert!(!target.join("asset.bin").exists());
+    }
+
+    #[test]
+    fn unpack_rejects_duplicate_file_entries_without_overwriting() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let error = unpack(Bytes::from(duplicate_path_archive()), &target).unwrap_err();
+
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(fs::read(target.join("index.html")).unwrap(), b"first");
+    }
+
+    #[tokio::test]
+    async fn duplicate_archive_rejection_preserves_release_and_cleans_staging() {
+        let dir = TestDir::new();
+        let api = api_router(test_state(&dir));
+        let uri = "/sites/demo/deployments";
+        let good = api
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                uri,
+                Body::from(archive(&[("index.html", "good")])),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(good.status(), StatusCode::OK);
+
+        let site = dir.0.join("demo");
+        let active = current(&site).unwrap();
+        let rejected = api
+            .oneshot(request(
+                Method::POST,
+                uri,
+                Body::from(duplicate_path_archive()),
+                true,
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(current(&site).unwrap(), active);
+        assert_eq!(fs::read_dir(site.join("releases")).unwrap().count(), 1);
+        assert!(!fs::read_dir(&site).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".staging-")));
+    }
+
 
     #[tokio::test]
     async fn gateway_serves_exact_local_authority() {
