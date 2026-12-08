@@ -335,11 +335,7 @@ fn unpack(body: Bytes, target: &FsPath) -> Result<(), ApiError> {
     unpack_with_limit(body, target, MAX_UNPACKED)
 }
 
-fn unpack_with_limit(
-    body: Bytes,
-    target: &FsPath,
-    max_unpacked: u64,
-) -> Result<(), ApiError> {
+fn unpack_with_limit(body: Bytes, target: &FsPath, max_unpacked: u64) -> Result<(), ApiError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(body)).map_err(|_| bad("invalid ZIP"))?;
     if archive.len() > MAX_ENTRIES {
         return Err(bad("too many ZIP entries"));
@@ -755,7 +751,7 @@ mod tests {
         let offset = central_entry_offset(bytes, name);
         bytes[offset + 24..offset + 28].copy_from_slice(&size.to_le_bytes());
     }
- 
+
     fn patch_entry_name(bytes: &mut [u8], old: &str, new: &str) {
         assert_eq!(old.len(), new.len());
         let central = central_entry_offset(bytes, old);
@@ -778,7 +774,6 @@ mod tests {
         patch_entry_name(&mut bytes, "other.html", "index.html");
         bytes
     }
-
 
     fn extracted_target(dir: &TestDir) -> PathBuf {
         let target = dir.0.join("extract");
@@ -1121,7 +1116,7 @@ mod tests {
         assert_eq!(error.0, StatusCode::BAD_REQUEST);
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
     }
- 
+
     #[test]
     fn unpack_streams_multi_megabyte_entry_to_disk() {
         let dir = TestDir::new();
