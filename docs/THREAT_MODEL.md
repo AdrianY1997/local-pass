@@ -61,12 +61,12 @@ TLS is intentionally deferred until the domain/ingress phase. Before any public 
 
 ## Validation checklist
 
-- [ ] CI: formatting, check, tests, Clippy with `-D warnings`, build, deployment smoke and `scripts/security-smoke.sh`.
-- [ ] WSL2: API rejects hostile Host and cross-origin Origin; same-origin and CLI requests still work.
-- [ ] WSL2: Bearer auth accepts exact token, rejects altered/short token; admin rate limit returns 429 with Retry-After.
-- [ ] WSL2: oversized/slow upload is rejected before deployment side effects; existing release remains active.
-- [ ] WSL2: gateway rejects wrong/missing port and hostile authority while valid `<site>.localhost:8081` still serves.
-- [ ] WSL2: systemd service remains dedicated-user and loopback-only after restart.
+- [x] CI: formatting, check, 39 tests, Clippy with `-D warnings`, build, systemd unit validation, deployment smoke and `scripts/security-smoke.sh` (run 47972085918).
+- [x] WSL2: API rejects hostile Host (421) and cross-origin Origin (403); same-origin and Bearer-authenticated CLI requests work; invalid Bearer returns 401.
+- [x] CI: constant-time Bearer comparison (including altered/short values), admin rate limit 429/Retry-After and gateway authority/port regression tests.
+- [ ] WSL2: oversized/slow upload timeout tested end-to-end before deployment side effects; this remains a manual follow-up, not claimed by the smoke output.
+- [x] WSL2: valid `<site>.localhost:8081` gateway serves deployed content; CI covers invalid gateway authority/port. A separate WSL2 negative gateway probe remains optional follow-up.
+- [x] WSL2: systemd smoke confirms dedicated service user, restart, stop/start and release persistence; final `systemctl status` reports `active (running)`.
 
 ## Review triggers
 
