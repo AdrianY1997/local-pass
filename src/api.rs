@@ -373,11 +373,11 @@ fn normalize_project_field(
         return Err(bad(format!("{field_name} exceeds {max_chars} characters")));
     }
     if value.chars().any(|character| {
-        character.is_control()
-            && character != '\t'
-            && (!allow_newlines || character != '\n')
+        character.is_control() && character != '\t' && (!allow_newlines || character != '\n')
     }) {
-        return Err(bad(format!("{field_name} contains unsupported control characters")));
+        return Err(bad(format!(
+            "{field_name} contains unsupported control characters"
+        )));
     }
     if value.is_empty() {
         Ok(None)

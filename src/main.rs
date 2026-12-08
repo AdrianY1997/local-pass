@@ -38,7 +38,10 @@ fn internal(err: impl std::fmt::Display) -> ApiError {
     (StatusCode::INTERNAL_SERVER_ERROR, "storage error".into())
 }
 fn missing() -> ApiError {
-    (StatusCode::NOT_FOUND, "site, project or release not found".into())
+    (
+        StatusCode::NOT_FOUND,
+        "site, project or release not found".into(),
+    )
 }
 fn valid_site(site: &str) -> bool {
     !site.is_empty()
@@ -106,10 +109,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     );
     let catalog = catalog::Catalog::open(root.join("catalog.sqlite3")).await?;
     let imported_sites = catalog.reconcile_filesystem(&root).await?;
-    tracing::info!(
-        event = "catalog.reconciliation.completed",
-        imported_sites,
-    );
+    tracing::info!(event = "catalog.reconciliation.completed", imported_sites,);
     let state = AppState {
         root,
         catalog,
@@ -1264,5 +1264,4 @@ mod tests {
         let response = api.oneshot(invalid_patch).await.unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
-
 }

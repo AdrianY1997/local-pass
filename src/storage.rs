@@ -544,9 +544,7 @@ pub(super) fn site_summary(root: &FsPath, site_name: &str) -> io::Result<SiteSum
     let site = root.join(site_name);
     let site_metadata = match fs::symlink_metadata(&site) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(SiteSummary::default())
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(SiteSummary::default()),
         Err(error) => return Err(error),
     };
     if !site_metadata.file_type().is_dir() {
@@ -556,9 +554,7 @@ pub(super) fn site_summary(root: &FsPath, site_name: &str) -> io::Result<SiteSum
     let releases_path = site.join("releases");
     let releases_metadata = match fs::symlink_metadata(&releases_path) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(SiteSummary::default())
-        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(SiteSummary::default()),
         Err(error) => return Err(error),
     };
     if !releases_metadata.file_type().is_dir() {

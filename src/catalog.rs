@@ -9,9 +9,7 @@ use std::{
 
 use sqlx::{
     migrate::Migrator,
-    sqlite::{
-        SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous,
-    },
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
     Row, SqlitePool,
 };
 use tokio::sync::OnceCell;
@@ -78,10 +76,7 @@ impl Catalog {
     /// Imports valid on-disk sites without moving or rewriting any release.
     /// Existing metadata is preserved; newly discovered legacy sites receive
     /// their catalog creation timestamp at first reconciliation.
-    pub(super) async fn reconcile_filesystem(
-        &self,
-        root: &Path,
-    ) -> Result<usize, CatalogError> {
+    pub(super) async fn reconcile_filesystem(&self, root: &Path) -> Result<usize, CatalogError> {
         self.ensure_ready().await?;
 
         let mut discovered = Vec::new();
@@ -184,7 +179,10 @@ impl Catalog {
         .fetch_all(&self.pool)
         .await?;
 
-        Ok(rows.into_iter().map(project_from_row).collect::<Result<Vec<_>, _>>()?)
+        Ok(rows
+            .into_iter()
+            .map(project_from_row)
+            .collect::<Result<Vec<_>, _>>()?)
     }
 
     pub(super) async fn get_project(
@@ -422,12 +420,18 @@ mod tests {
 
         let first = catalog.list_projects(None, 2).await.unwrap();
         assert_eq!(
-            first.iter().map(|item| item.slug.as_str()).collect::<Vec<_>>(),
+            first
+                .iter()
+                .map(|item| item.slug.as_str())
+                .collect::<Vec<_>>(),
             vec!["alpha", "bravo"]
         );
         let second = catalog.list_projects(Some("bravo"), 2).await.unwrap();
         assert_eq!(
-            second.iter().map(|item| item.slug.as_str()).collect::<Vec<_>>(),
+            second
+                .iter()
+                .map(|item| item.slug.as_str())
+                .collect::<Vec<_>>(),
             vec!["charlie"]
         );
         catalog.close().await;
