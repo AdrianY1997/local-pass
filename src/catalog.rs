@@ -20,7 +20,7 @@ use super::{storage, valid_release, valid_site};
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
-type CatalogError = Box<dyn Error + Send + Sync>;
+pub(super) type CatalogError = Box<dyn Error + Send + Sync>;
 
 #[derive(Clone, Debug)]
 pub(super) struct ProjectRecord {
@@ -184,7 +184,7 @@ impl Catalog {
         .fetch_all(&self.pool)
         .await?;
 
-        rows.into_iter().map(project_from_row).collect()
+        Ok(rows.into_iter().map(project_from_row).collect::<Result<Vec<_>, _>>()?)
     }
 
     pub(super) async fn get_project(
@@ -200,7 +200,7 @@ impl Catalog {
         .fetch_optional(&self.pool)
         .await?;
 
-        row.map(project_from_row).transpose()
+        Ok(row.map(project_from_row).transpose()?)
     }
 
     pub(super) async fn update_project(
@@ -291,4 +291,155 @@ fn set_private_permissions(path: &Path) -> io::Result<()> {
 #[cfg(not(unix))]
 fn set_private_permissions(_path: &Path) -> io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use uuid::Uuid;
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("local-paas-catalog-{}", Uuid::new_v4()));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn create_site(root: &Path, slug: &str, complete: bool) -> String {
+        let id = Uuid::new_v4().to_string();
+        let site = root.join(slug);
+        let release = site.join("releases").join(&id);
+        fs::create_dir_all(&release).unwrap();
+        if complete {
+            fs::write(release.join("index.html"), "catalog-test").unwrap();
+            fs::write(site.join("current"), &id).unwrap();
+        } else {
+            fs::write(release.join("partial"), "incomplete").unwrap();
+        }
+        id
+    }
+
+    #[tokio::test]
+    async fn migration_is_idempotent_and_database_persists() {
+        let dir = TestDir::new();
+        let path = dir.0.join("catalog.sqlite3");
+
+        let catalog = Catalog::open(path.clone()).await.unwrap();
+        catalog.touch_site("demo").await.unwrap();
+        catalog.close().await;
+
+        let reopened = Catalog::open(path).await.unwrap();
+        let project = reopened.get_project("demo").await.unwrap().unwrap();
+        assert_eq!(project.slug, "demo");
+        assert!(project.created_at_unix_ms > 0);
+        assert!(project.updated_at_unix_ms >= project.created_at_unix_ms);
+        reopened.close().await;
+    }
+
+    #[tokio::test]
+    async fn reconciliation_imports_only_complete_sites_and_preserves_metadata() {
+        let dir = TestDir::new();
+        create_site(&dir.0, "demo", true);
+        create_site(&dir.0, "broken", false);
+        fs::create_dir_all(dir.0.join("invalid_name").join("releases")).unwrap();
+
+        let catalog = Catalog::open(dir.0.join("catalog.sqlite3")).await.unwrap();
+        assert_eq!(catalog.reconcile_filesystem(&dir.0).await.unwrap(), 1);
+        let imported = catalog.get_project("demo").await.unwrap().unwrap();
+        assert!(catalog.get_project("broken").await.unwrap().is_none());
+        assert!(catalog.get_project("invalid_name").await.unwrap().is_none());
+
+        catalog
+            .update_project(
+                "demo",
+                Some(Some("Demo application".to_owned())),
+                Some(Some("Imported from the existing filesystem".to_owned())),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(catalog.reconcile_filesystem(&dir.0).await.unwrap(), 0);
+        let preserved = catalog.get_project("demo").await.unwrap().unwrap();
+        assert_eq!(preserved.display_name.as_deref(), Some("Demo application"));
+        assert_eq!(
+            preserved.description.as_deref(),
+            Some("Imported from the existing filesystem")
+        );
+        assert_eq!(preserved.created_at_unix_ms, imported.created_at_unix_ms);
+        catalog.close().await;
+    }
+
+    #[tokio::test]
+    async fn project_updates_can_clear_optional_metadata() {
+        let dir = TestDir::new();
+        let catalog = Catalog::open(dir.0.join("catalog.sqlite3")).await.unwrap();
+        catalog.touch_site("demo").await.unwrap();
+
+        let updated = catalog
+            .update_project(
+                "demo",
+                Some(Some("My project".to_owned())),
+                Some(Some("Description".to_owned())),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.display_name.as_deref(), Some("My project"));
+        assert_eq!(updated.description.as_deref(), Some("Description"));
+
+        let cleared = catalog
+            .update_project("demo", Some(None), Some(None))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cleared.display_name, None);
+        assert_eq!(cleared.description, None);
+        catalog.close().await;
+    }
+
+    #[tokio::test]
+    async fn project_pagination_uses_stable_slug_cursor() {
+        let dir = TestDir::new();
+        let catalog = Catalog::open(dir.0.join("catalog.sqlite3")).await.unwrap();
+        catalog.touch_site("charlie").await.unwrap();
+        catalog.touch_site("alpha").await.unwrap();
+        catalog.touch_site("bravo").await.unwrap();
+
+        let first = catalog.list_projects(None, 2).await.unwrap();
+        assert_eq!(
+            first.iter().map(|item| item.slug.as_str()).collect::<Vec<_>>(),
+            vec!["alpha", "bravo"]
+        );
+        let second = catalog.list_projects(Some("bravo"), 2).await.unwrap();
+        assert_eq!(
+            second.iter().map(|item| item.slug.as_str()).collect::<Vec<_>>(),
+            vec!["charlie"]
+        );
+        catalog.close().await;
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn database_path_rejects_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TestDir::new();
+        let target = dir.0.join("target.sqlite3");
+        fs::write(&target, b"not opened").unwrap();
+        let link = dir.0.join("catalog.sqlite3");
+        symlink(&target, &link).unwrap();
+
+        assert!(Catalog::new(link).is_err());
+    }
 }
