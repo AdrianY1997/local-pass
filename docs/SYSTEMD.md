@@ -1,6 +1,6 @@
 # Instalación y operación con systemd
 
-Estado: implementación inicial de GAP-010. Validación manual WSL2 pendiente.
+Estado: GAP-010 y la integración systemd de GAP-007 validados en WSL2. La prueba manual confirmó instalación, usuario dedicado, autenticación, restart, stop/start y persistencia; ver `docs/VALIDATION_LOG.md`.
 
 ## Qué instala
 
