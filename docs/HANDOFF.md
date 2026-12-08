@@ -20,7 +20,8 @@ Repositorio: AdrianY1997/local-pass, rama main. Nombre del producto provisional:
 - Valores iniciales: 512 MiB por sitio, 10 GiB global, 1 GiB de espacio libre reservado y hasta 5 releases retenidas por sitio. Son constantes del prototipo, no configuración de producción.
 - PR #6 (GAP-010 systemd) integrado mediante squash `26dc31d370d6d189ce99f54a9474dedbc1bd0c7a`; CI y smoke WSL2 completo aprobados: usuario dedicado, restart, stop/start y persistencia.
 - PR #7 (GAP-009) validado en CI (39/39) y WSL2: Host/Origin/Bearer smoke, deploy/history/rejected archive/rollback/gateway y systemd dedicado con restart/stop/start/persistencia. Cierre acotado: no se probó manualmente slow-upload ni timeout TCP/header; TLS queda diferido hasta ingress.
-- Siguientes: GAP-007 (modularización/configuración/tracing) y GAP-011 (catálogo/SQLite).
+- GAP-007 iniciado en PR #8 (`refactor/gap-007-modules-config-tracing`): `src/config.rs` extrae resolución/validación de credenciales y `PAAS_DATA_DIR`; CI run 47972820179 verde. PR sigue draft: faltan módulos de seguridad, archivo ZIP, storage/GC, API, gateway y tracing estructurado.
+- Después de GAP-007: GAP-011 (catálogo/SQLite).
 
 ## Validar en WSL2
 
