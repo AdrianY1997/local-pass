@@ -227,9 +227,10 @@ pub(super) fn recover_data_dir(root: &FsPath) -> io::Result<RecoveryReport> {
             Ok(_) => {
                 if let Err(err) = current(&site) {
                     report.invalid_sites += 1;
-                    eprintln!(
-                        "recovery: site {} has an invalid active release; leaving it offline: {err}",
-                        site.display()
+                    tracing::warn!(
+                        event = "storage.recovery.site_offline",
+                        site = %site.display(),
+                        error = %err,
                     );
                 }
             }
