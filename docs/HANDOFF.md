@@ -20,53 +20,28 @@ Repositorio: AdrianY1997/local-pass, rama main. Nombre del producto provisional:
 - Valores iniciales: 512 MiB por sitio, 10 GiB global, 1 GiB de espacio libre reservado y hasta 5 releases retenidas por sitio. Son constantes del prototipo, no configuración de producción.
 - PR #6 (GAP-010 systemd) integrado mediante squash `26dc31d370d6d189ce99f54a9474dedbc1bd0c7a`; CI y smoke WSL2 completo aprobados: usuario dedicado, restart, stop/start y persistencia.
 - PR #7 (GAP-009) validado en CI (39/39) y WSL2: Host/Origin/Bearer smoke, deploy/history/rejected archive/rollback/gateway y systemd dedicado con restart/stop/start/persistencia. Cierre acotado: no se probó manualmente slow-upload ni timeout TCP/header; TLS queda diferido hasta ingress.
-- GAP-007 en progreso en PR #8 (`refactor/gap-007-modules-config-tracing`): módulos `config.rs`, `security.rs`, `archive.rs`, `storage.rs`, `api.rs`, `gateway.rs` y `observability.rs` extraídos; `main.rs` queda como bootstrap/estado compartido más pruebas. `observability.rs` instala subscriber JSON de `tracing` para lifecycle, deploy, rollback, GC y errores de storage; no registrar tokens, credenciales ni cuerpos. CI [run 47979024705](https://github.com/AdrianY1997/local-pass/actions/runs/47979024705) verde: fmt/check, 40/40, Clippy `-D warnings`, build, systemd unit y smoke deploy/security. No se ha repetido aún la validación manual WSL2 sobre el refactor completo. PR sigue draft hasta esa validación.
+- GAP-007 completado con alcance acotado en PR #8 (`refactor/gap-007-modules-config-tracing`): módulos `config.rs`, `security.rs`, `archive.rs`, `storage.rs`, `api.rs`, `gateway.rs` y `observability.rs` extraídos; `main.rs` queda como bootstrap/estado compartido más pruebas. CI 40/40 y validación WSL2 completa, incluida observabilidad JSON, GC, apagado graceful, recuperación y `systemd-smoke.sh` con usuario dedicado, restart, stop/start y persistencia. Evidencia: `smoke-1796702678-441`. PR #8 listo para integrar.
+- Siguiente: GAP-011 (catálogo SQLite, migraciones y contrato frontend).
 - Después de GAP-007: GAP-011 (catálogo/SQLite).
 
-## Validar en WSL2
+## Validación WSL2 — GAP-007 completada
 
-Para validar GAP-007 antes de fusionar PR #8, detener cualquier instancia que ocupe los puertos 8080/8081. En WSL2:
+La validación manual del refactor se completó. Evidencia detallada en `docs/VALIDATION_LOG.md`. Resultado de `sudo bash scripts/systemd-smoke.sh`: `OK: dedicated user, systemd restart, stop/start and release persistence (smoke-1796702678-441)`.
 
-```bash
-cd ~/projects/local-paas
-git fetch origin
-git switch refactor/gap-007-modules-config-tracing
-git pull --ff-only origin refactor/gap-007-modules-config-tracing
-cargo fmt --all -- --check
-cargo check --locked
-cargo test --locked
-cargo clippy --locked --all-targets --all-features -- -D warnings
-cargo build --locked
-```
+Para repetirla en el futuro, detener primero cualquier instancia manual que ocupe 8080/8081; no ejecutar el binario de desarrollo mientras systemd esté activo. La unidad utiliza `/etc/local-paas/api-token` y `/var/lib/local-paas/deployments`; las pruebas manuales deben usar token y directorio temporal distintos.
 
-Para el smoke manual sin tocar los datos persistentes del servicio, exportar un token temporal y un directorio temporal:
+## Próximo lote — GAP-011
 
-```bash
-export PAAS_TOKEN="$(openssl rand -hex 32)"
-export PAAS_DATA_DIR="$(mktemp -d)"
-printf 'export PAAS_TOKEN=%q\nexport PAAS_DATA_DIR=%q\n' "$PAAS_TOKEN" "$PAAS_DATA_DIR" > /tmp/local-paas-gap007.env
-./target/debug/local-paas
-```
+1. Definir el contrato versionado de catálogo y metadatos antes de conectar el dashboard.
+2. Añadir SQLite y migraciones versionadas, con inicialización segura en el directorio de datos.
+3. Reconciliar los sitios existentes del filesystem sin mover releases ni cambiar `current`.
+4. Añadir listado y detalle de proyectos, autenticados, con respuestas estables y paginación/límites definidos.
+5. Mantener filesystem como autoridad de releases/artefactos; SQLite será autoridad del catálogo y metadatos.
+6. Probar migración, reinicio, consistencia DB/filesystem y compatibilidad del contrato.
 
-En otra terminal del mismo WSL2:
-
-```bash
-source /tmp/local-paas-gap007.env
-cd ~/projects/local-paas
-bash scripts/smoke.sh
-bash scripts/security-smoke.sh
-```
-
-Detener el binario con SIGTERM/Ctrl+C y revisar que aparezcan eventos JSON `process.started`, `storage.recovery.completed`, `server.listeners.bound`, `deployment.completed` y `process.stopped`. Al terminar, eliminar el directorio temporal y `/tmp/local-paas-gap007.env`. No copiar tokens a logs ni compartirlos. No instalar aún esta rama sobre systemd hasta completar el smoke manual.
-
-## Próximo lote
-
-1. Completar validación manual WSL2 de GAP-007 y revisar los eventos JSON.
-2. GAP-011: catálogo SQLite, migraciones y contrato frontend.
-3. Más adelante: TLS, dominios e ingress; antes de ello, completar pruebas manuales de slow-upload y timeouts TCP/header.
+No etiquetar v0.2.0 hasta completar los criterios de aceptación. Mantener API/gateway en loopback; no exponer este prototipo a Internet.
 
 Consultar ROADMAP.md y GAPS.md antes de modificar el alcance.
-
 
 ## GAP-010 — systemd
 
