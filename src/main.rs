@@ -337,12 +337,11 @@ fn unpack(body: Bytes, target: &FsPath) -> Result<(), ApiError> {
 
 fn unpack_with_limit(body: Bytes, target: &FsPath, max_unpacked: u64) -> Result<(), ApiError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(body)).map_err(|_| bad("invalid ZIP"))?;
-    if archive.has_duplicate_names() {
-        return Err(bad("duplicate ZIP path"));
-    }
+    // This validates local/central header agreement, overlapping entries,
+    // and rejects duplicate names in the central directory.
     archive
         .validate_header_consistency()
-        .map_err(|_| bad("inconsistent ZIP entry metadata"))?;
+        .map_err(|_| bad("inconsistent or duplicate ZIP entry metadata"))?;
     if archive.len() > MAX_ENTRIES {
         return Err(bad("too many ZIP entries"));
     }
@@ -1178,9 +1177,9 @@ mod tests {
         let dir = TestDir::new();
         let target = extracted_target(&dir);
         let bytes = duplicate_path_archive();
-        let parsed = zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
+        let mut parsed = zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
         assert!(
-            parsed.has_duplicate_names(),
+            parsed.validate_header_consistency().is_err(),
             "fixture must contain duplicate names"
         );
 
