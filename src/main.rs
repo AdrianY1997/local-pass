@@ -216,7 +216,9 @@ fn sync_tree_dirs(path: &FsPath) -> io::Result<()> {
         if file_type.is_dir() {
             sync_tree_dirs(&entry.path())?;
         } else if !file_type.is_file() {
-            return Err(invalid_data("unexpected non-regular file in staging release"));
+            return Err(invalid_data(
+                "unexpected non-regular file in staging release",
+            ));
         }
     }
     sync_dir(path)
@@ -835,10 +837,7 @@ mod tests {
         let report = recover_data_dir(&dir.0).unwrap();
         assert_eq!(report.invalid_sites, 0);
         assert!(!site.join("current").exists());
-        assert_eq!(
-            current(&site).unwrap_err().kind(),
-            io::ErrorKind::NotFound
-        );
+        assert_eq!(current(&site).unwrap_err().kind(), io::ErrorKind::NotFound);
         assert_eq!(fs::read_dir(&releases).unwrap().count(), 2);
     }
 
