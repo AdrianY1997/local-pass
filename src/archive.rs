@@ -1,6 +1,6 @@
 use std::{
     fs::{self, OpenOptions},
-    io::{Cursor, Read, Write},
+    io::{self, Cursor, Read, Write},
     path::{Component, Path as FsPath},
 };
 
