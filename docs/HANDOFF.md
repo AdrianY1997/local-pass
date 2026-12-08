@@ -13,9 +13,10 @@ Repositorio: AdrianY1997/local-pass, rama main. Nombre del producto provisional:
 
 ## Estado actual
 
-- PR #2 (`hardening/zip-gateway-validation`) fusionado en `main` mediante squash, commit `fca0b8a`. Endurecimiento ZIP/gateway validado por GitHub Actions y el operador en WSL2: 17/17 tests, fmt, check, Clippy con `-D warnings`, smoke y rechazo de Host con puerto inesperado.
-- GAP-004 en desarrollo en `hardening/crash-recovery-durability`: `flock` por directorio de datos, fsync ordenado, validación del puntero activo y limpieza fail-closed de staging/punteros temporales. Añade `libc` como dependencia directa ya presente en el lockfile. GitHub Actions verde (22/22 tests, fmt/check/Clippy/build/smoke); PR #3 sigue en borrador hasta validar WSL2.
-- No se ha fusionado GAP-004; WSL2 pendiente. GAP-012 (ZIP grandes y nombres duplicados), GAP-010 (systemd) y el resto de brechas siguen abiertos.
+- PR #2 (`hardening/zip-gateway-validation`) fusionado en `main`; endurecimiento ZIP/gateway validado en CI y WSL2.
+- PR #3 (`hardening/crash-recovery-durability`) fusionado en `main`; GAP-004 cerrado con alcance acotado. WSL2 confirmó `flock`, persistencia de `current` tras reinicio del proceso y gateway correcto; no se probó corte eléctrico.
+- PR #4 (`hardening/zip-streaming-duplicate-tests`) validado por GitHub Actions y WSL2: `zip 9.0.5`, fmt/check, 27/27 tests, Clippy con `-D warnings`, build y smoke aprobados. Incluye streaming de 3 MiB, límite agregado, duplicados, cabeceras inconsistentes y preservación de release/limpieza de staging. PR #4 está listo para revisión, pendiente de merge; GAP-012 no se considera integrado en `main` hasta fusionarlo.
+- Siguiente brecha tras integrar PR #4: GAP-005 (cuotas, retención y GC seguro de releases). GAP-010 (systemd), GAP-009 (seguridad de red), GAP-007 (modularización/tracing) y GAP-011 (catálogo/SQLite) siguen pendientes.
 
 ## Validar en WSL2
 
