@@ -332,7 +332,16 @@ fn ensure_archive_dir(path: &FsPath) -> Result<(), ApiError> {
 }
 
 fn unpack(body: Bytes, target: &FsPath) -> Result<(), ApiError> {
+    unpack_with_limit(body, target, MAX_UNPACKED)
+}
+
+fn unpack_with_limit(body: Bytes, target: &FsPath, max_unpacked: u64) -> Result<(), ApiError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(body)).map_err(|_| bad("invalid ZIP"))?;
+    // This validates local/central header agreement, overlapping entries,
+    // and rejects duplicate names in the central directory.
+    archive
+        .validate_header_consistency()
+        .map_err(|_| bad("inconsistent or duplicate ZIP entry metadata"))?;
     if archive.len() > MAX_ENTRIES {
         return Err(bad("too many ZIP entries"));
     }
@@ -360,7 +369,7 @@ fn unpack(body: Bytes, target: &FsPath) -> Result<(), ApiError> {
             ensure_archive_dir(&path)?;
             continue;
         }
-        let remaining = MAX_UNPACKED - total;
+        let remaining = max_unpacked - total;
         if entry.size() > remaining {
             return Err(bad("unpacked ZIP exceeds limit"));
         }
@@ -748,6 +757,45 @@ mod tests {
         bytes[offset + 24..offset + 28].copy_from_slice(&size.to_le_bytes());
     }
 
+    fn patch_entry_name(bytes: &mut [u8], old: &str, new: &str) {
+        assert_eq!(old.len(), new.len());
+        let central = central_entry_offset(bytes, old);
+        let local = u32::from_le_bytes([
+            bytes[central + 42],
+            bytes[central + 43],
+            bytes[central + 44],
+            bytes[central + 45],
+        ]) as usize;
+        assert_eq!(&bytes[local..local + 4], b"PK\x03\x04");
+        let local_name_len = u16::from_le_bytes([bytes[local + 26], bytes[local + 27]]) as usize;
+        assert_eq!(local_name_len, old.len());
+        assert_eq!(
+            &bytes[local + 30..local + 30 + local_name_len],
+            old.as_bytes(),
+            "local ZIP header name must match the central directory entry"
+        );
+        bytes[local + 30..local + 30 + local_name_len].copy_from_slice(new.as_bytes());
+        bytes[central + 46..central + 46 + old.len()].copy_from_slice(new.as_bytes());
+    }
+
+    fn patch_central_entry_name(bytes: &mut [u8], old: &str, new: &str) {
+        assert_eq!(old.len(), new.len());
+        let central = central_entry_offset(bytes, old);
+        bytes[central + 46..central + 46 + old.len()].copy_from_slice(new.as_bytes());
+    }
+
+    fn inconsistent_header_archive() -> Vec<u8> {
+        let mut bytes = archive_bytes(&[("index.html", "content")]);
+        patch_central_entry_name(&mut bytes, "index.html", "other.html");
+        bytes
+    }
+
+    fn duplicate_path_archive() -> Vec<u8> {
+        let mut bytes = archive_bytes(&[("index.html", "first"), ("other.html", "second")]);
+        patch_entry_name(&mut bytes, "other.html", "index.html");
+        bytes
+    }
+
     fn extracted_target(dir: &TestDir) -> PathBuf {
         let target = dir.0.join("extract");
         fs::create_dir(&target).unwrap();
@@ -1088,6 +1136,105 @@ mod tests {
         let error = unpack(many_entry_archive(MAX_ENTRIES + 1), &target).unwrap_err();
         assert_eq!(error.0, StatusCode::BAD_REQUEST);
         assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn unpack_streams_multi_megabyte_entry_to_disk() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let mut state = 0x1234_5678u32;
+        let mut payload = String::with_capacity(3 * 1024 * 1024);
+        for _ in 0..(3 * 1024 * 1024) {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            payload.push((b'a' + (state % 26) as u8) as char);
+        }
+        let bytes = archive_bytes(&[("index.html", &payload)]);
+        assert!(payload.len() > 16 * 1024);
+        assert!(bytes.len() > 16 * 1024);
+
+        unpack(Bytes::from(bytes), &target).unwrap();
+
+        let extracted = fs::read(target.join("index.html")).unwrap();
+        assert_eq!(extracted, payload.as_bytes());
+    }
+
+    #[test]
+    fn unpack_enforces_total_unpacked_limit_across_entries() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let bytes = archive(&[("index.html", "123456"), ("asset.bin", "abcdef")]);
+        let error = unpack_with_limit(bytes, &target, 10).unwrap_err();
+
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(fs::read(target.join("index.html")).unwrap(), b"123456");
+        assert!(!target.join("asset.bin").exists());
+    }
+
+    #[test]
+    fn unpack_rejects_duplicate_file_entries_without_overwriting() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let bytes = duplicate_path_archive();
+        let mut parsed = zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
+        assert!(
+            parsed.validate_header_consistency().is_err(),
+            "fixture must contain duplicate names"
+        );
+
+        let error = unpack(Bytes::from(bytes), &target).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn unpack_rejects_mismatched_local_and_central_names() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let error = unpack(Bytes::from(inconsistent_header_archive()), &target).unwrap_err();
+
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn duplicate_archive_rejection_preserves_release_and_cleans_staging() {
+        let dir = TestDir::new();
+        let api = api_router(test_state(&dir));
+        let uri = "/sites/demo/deployments";
+        let good = api
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                uri,
+                Body::from(archive(&[("index.html", "good")])),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(good.status(), StatusCode::OK);
+
+        let site = dir.0.join("demo");
+        let active = current(&site).unwrap();
+        let rejected = api
+            .oneshot(request(
+                Method::POST,
+                uri,
+                Body::from(duplicate_path_archive()),
+                true,
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(current(&site).unwrap(), active);
+        assert_eq!(fs::read_dir(site.join("releases")).unwrap().count(), 1);
+        assert!(!fs::read_dir(&site).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".staging-")));
     }
 
     #[tokio::test]

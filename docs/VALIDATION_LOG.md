@@ -62,3 +62,25 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - Persistencia tras reinicio del proceso: el operador guardó `current=06e893f8-73b6-4891-9304-46b36ef66b29`, reinició el proceso y obtuvo el mismo UUID; comparación no vacía aprobada.
 - Gateway tras el reinicio: HTTP respondió `<h1>version-1</h1>`.
 - Alcance: reinicio normal del proceso y exclusión de instancia validados. No es una prueba de corte eléctrico, pérdida abrupta de energía ni fallo físico del almacenamiento.
+
+
+## 2026-12-08 — GAP-012, streaming ZIP y entradas duplicadas
+
+### WSL2 — validación del operador
+
+- Dependencia fijada: `zip 9.0.5` en `Cargo.lock`.
+- `cargo fmt --all -- --check`: correcto.
+- `cargo check --locked`: correcto.
+- `cargo test --locked`: 27/27 pruebas correctas.
+- `cargo clippy --all-targets --all-features --locked -- -D warnings`: correcto.
+- `scripts/smoke.sh`: correcto, `smoke-1796691269-8512`; deploy, history, ZIP rechazado, auth y rollback.
+- El operador confirmó el resultado en WSL2; no se compartieron tokens.
+
+### Cobertura añadida en PR #4
+
+- Extracción streaming de un payload pseudoaleatorio de 3 MiB y verificación byte a byte; tamaño superior al buffer de 16 KiB.
+- Límite total descomprimido agregado entre entradas.
+- Rechazo de nombres duplicados y de metadatos/cabeceras locales y centrales inconsistentes antes de extraer.
+- Prueba de API: un ZIP duplicado se rechaza, la release activa permanece igual y el directorio staging se limpia.
+- GitHub Actions [run 47958005922](https://github.com/AdrianY1997/local-pass/actions/runs/47958005922): formato, check, tests, Clippy, build y smoke aprobados.
+- Rama `hardening/zip-streaming-duplicate-tests`, commit `d2222b25403c4d6661c7c9491de3086c900dcbec`. PR #4 validado; pendiente de merge. GAP-012 no se considera integrado en `main` hasta fusionar el PR.
