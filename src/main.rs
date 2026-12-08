@@ -699,11 +699,11 @@ fn ensure_archive_dir(path: &FsPath) -> Result<(), ApiError> {
     }
 }
 
-fn unpack(body: Bytes, target: &FsPath) -> Result<(), ApiError> {
+fn unpack(body: Bytes, target: &FsPath) -> Result<u64, ApiError> {
     unpack_with_limit(body, target, MAX_UNPACKED)
 }
 
-fn unpack_with_limit(body: Bytes, target: &FsPath, max_unpacked: u64) -> Result<(), ApiError> {
+fn unpack_with_limit(body: Bytes, target: &FsPath, max_unpacked: u64) -> Result<u64, ApiError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(body)).map_err(|_| bad("invalid ZIP"))?;
     // This validates local/central header agreement, overlapping entries,
     // and rejects duplicate names in the central directory.
@@ -790,7 +790,7 @@ fn unpack_with_limit(body: Bytes, target: &FsPath, max_unpacked: u64) -> Result<
     if !target.join("index.html").is_file() {
         return Err(bad("index.html must be at the root of the ZIP"));
     }
-    Ok(())
+    Ok(total)
 }
 
 async fn health() -> Json<Value> {
@@ -808,6 +808,12 @@ async fn deploy(
         // Retain admission even if the HTTP client disconnects during blocking work.
         let _permit = permit;
         let _guard = state.storage_lock.lock().map_err(internal)?;
+        let declared_size = archive_declared_size(&body)?;
+        let free_before = available_disk_bytes(&state.root).map_err(internal)?;
+        if free_before.saturating_sub(MIN_FREE_DISK_BYTES) < declared_size {
+            return Err(storage_full());
+        }
+
         let id = Uuid::new_v4().to_string();
         create_dir_durable(&path).map_err(internal)?;
         let releases = path.join("releases");
@@ -816,13 +822,31 @@ async fn deploy(
         fs::create_dir(&staging).map_err(internal)?;
         sync_dir(&path).map_err(internal)?;
         let result = (|| {
-            unpack(body, &staging)?;
+            let unpacked = unpack(body, &staging)?;
             sync_tree_dirs(&staging).map_err(internal)?;
             let release = releases.join(&id);
             fs::rename(&staging, &release).map_err(internal)?;
-            // Persist both sides of the rename before publishing the pointer.
+            // Persist both sides of the rename before quota collection/publication.
             sync_dir(&path).map_err(internal)?;
             sync_dir(&releases).map_err(internal)?;
+
+            // Gateway requests hold a read lease until ServeDir has opened the
+            // requested file. GC and pointer changes take the exclusive lease.
+            let _release_guard = state.release_lock.blocking_write();
+            let gc = collect_garbage(&state.root, Some((site.as_str(), id.as_str())))
+                .map_err(internal)?;
+            if gc.host_over_quota || gc.over_quota_sites.iter().any(|name| name == &site) {
+                fs::remove_dir_all(&release).map_err(internal)?;
+                sync_dir(&releases).map_err(internal)?;
+                return Err(storage_full());
+            }
+            let free_after_extract = available_disk_bytes(&state.root).map_err(internal)?;
+            if free_after_extract < MIN_FREE_DISK_BYTES {
+                fs::remove_dir_all(&release).map_err(internal)?;
+                sync_dir(&releases).map_err(internal)?;
+                return Err(storage_full());
+            }
+
             if let Err(err) = activate(&path, &id) {
                 if !err.pointer_updated {
                     if let Err(cleanup) = fs::remove_dir_all(&release) {
@@ -835,7 +859,29 @@ async fn deploy(
                 }
                 return Err(internal(err.source));
             }
-            Ok(Json(json!({"site": site, "release": id, "url": format!("http://{site}.localhost:8081/")})))
+
+            let mut removed_releases = gc.removed_releases;
+            let mut freed_bytes = gc.freed_bytes;
+            match collect_garbage(&state.root, None) {
+                Ok(final_gc) => {
+                    removed_releases += final_gc.removed_releases;
+                    freed_bytes = freed_bytes.saturating_add(final_gc.freed_bytes);
+                }
+                Err(error) => {
+                    // Publication succeeded. Keep the deployment successful and
+                    // report the cleanup failure in the server log for retry.
+                    eprintln!("post-deploy garbage collection failed: {error}");
+                }
+            }
+
+            Ok(Json(json!({
+                "site": site,
+                "release": id,
+                "url": format!("http://{site}.localhost:8081/"),
+                "unpacked_bytes": unpacked,
+                "gc_removed_releases": removed_releases,
+                "gc_freed_bytes": freed_bytes
+            })))
         })();
         if result.is_err() && staging.exists() {
             if let Err(cleanup) = fs::remove_dir_all(&staging) {
@@ -845,7 +891,9 @@ async fn deploy(
             }
         }
         result
-    }).await.map_err(internal)?
+    })
+    .await
+    .map_err(internal)?
 }
 
 async fn history(
