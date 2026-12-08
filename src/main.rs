@@ -451,7 +451,10 @@ mod tests {
     };
     use super::*;
     use std::fs::File;
-    use std::{io::{Cursor, Write}, path::Path as FsPath};
+    use std::{
+        io::{Cursor, Write},
+        path::Path as FsPath,
+    };
     #[test]
     fn site_validation() {
         for value in ["demo", "app-1", "a"] {
