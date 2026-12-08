@@ -1179,7 +1179,10 @@ mod tests {
         let target = extracted_target(&dir);
         let bytes = duplicate_path_archive();
         let parsed = zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
-        assert!(parsed.has_duplicate_names(), "fixture must contain duplicate names");
+        assert!(
+            parsed.has_duplicate_names(),
+            "fixture must contain duplicate names"
+        );
 
         let error = unpack(Bytes::from(bytes), &target).unwrap_err();
         assert_eq!(error.0, StatusCode::BAD_REQUEST);
