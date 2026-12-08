@@ -330,8 +330,8 @@ name = "local-paas"
 version = "0.1.0"
 dependencies = [
  "axum",
- "serde_json",
  "libc",
+ "serde_json",
  "tokio",
  "tower",
  "tower-http",
