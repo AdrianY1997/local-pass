@@ -238,3 +238,13 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - CI para el commit de implementación/documentación previo a este registro: [Rust CI run 47992560131](https://github.com/AdrianY1997/local-pass/actions/runs/47992560131), conclusión `success`, commit `15af05c`.
 - PR #9 continúa abierto en Draft y no se ha fusionado. GAP-011 tiene su validación funcional WSL2 completa con alcance acotado; falta revisión final y merge del PR antes de considerar integrado el cambio en `main`.
 
+
+
+## 2026-12-08 — GAP-011, estado final y preparación para revisión
+
+- Revisión interna de consistencia del PR #9: diff de 18 archivos, rama al día con `main` (0 commits detrás), PR mergeable, sin comentarios ni threads de revisión pendientes. No se detectaron bloqueos en la inspección realizada.
+- GitHub Actions [Rust CI run 47993598816](https://github.com/AdrianY1997/local-pass/actions/runs/47993598816): `success` para HEAD `cca7bd60f9dd32ab8fd25455b391ecf39dd87ca7`; todos los pasos ejecutados completaron correctamente.
+- Validación funcional WSL2 previa: 48/48 tests, fmt/check/Clippy/build, smoke HTTP y seguridad, reconciliación legacy 6/6 sobre copia sin diferencias SHA-256, backup verificable e instalación systemd.
+- Smoke final del operador: `OK: dedicated user, systemd restart, stop/start and catalog/release persistence (smoke-1796707154-17429)`.
+- PR #9 pasa de Draft a Ready for review. No hay aprobación formal registrada ni reviewer solicitado; el merge queda pendiente de la revisión requerida. Esta inspección interna no se registra como aprobación de GitHub.
+- Punto de parada solicitado: GAP-013 permanece NO INICIADO; no se creó rama, commit ni implementación para esa etapa.
