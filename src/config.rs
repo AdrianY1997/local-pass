@@ -47,7 +47,9 @@ mod tests {
         assert!(valid_admin_token(&"a".repeat(32)));
         assert!(valid_admin_token(&"a".repeat(128)));
         assert!(!valid_admin_token(&"a".repeat(129)));
-        assert!(!valid_admin_token(&"a".repeat(31) + "!"));
+        let mut invalid_character = "a".repeat(31);
+        invalid_character.push('!');
+        assert!(!valid_admin_token(&invalid_character));
         assert!(!valid_admin_token(&"á".repeat(32)));
     }
 }
