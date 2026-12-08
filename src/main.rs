@@ -9,12 +9,14 @@ use axum::{
 };
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Cursor, Read, Write},
     path::{Component, Path as FsPath, PathBuf},
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore};
 use tower::ServiceExt;
 use tower_http::services::ServeDir;
 use uuid::Uuid;
@@ -23,6 +25,10 @@ const MAX_UPLOAD: usize = 32 * 1024 * 1024;
 const MAX_UNPACKED: u64 = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 5000;
 const MAX_ADMIN_IN_FLIGHT: usize = 4;
+const MAX_RETAINED_RELEASES: usize = 5;
+const MAX_SITE_STORAGE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_HOST_STORAGE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+const MIN_FREE_DISK_BYTES: u64 = 1024 * 1024 * 1024;
 type AdminPermit = Arc<OwnedSemaphorePermit>;
 type ApiError = (StatusCode, String);
 type ApiResult = Result<Json<Value>, ApiError>;
@@ -33,6 +39,7 @@ struct AppState {
     token: Arc<str>,
     admission: Arc<Semaphore>,
     storage_lock: Arc<Mutex<()>>,
+    release_lock: Arc<RwLock<()>>,
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -316,6 +323,367 @@ fn recover_data_dir(root: &FsPath) -> io::Result<RecoveryReport> {
 
     Ok(report)
 }
+
+#[derive(Default)]
+struct GcReport {
+    removed_releases: usize,
+    freed_bytes: u64,
+    host_usage_bytes: u64,
+    host_over_quota: bool,
+    over_quota_sites: Vec<String>,
+}
+
+struct ReleaseRecord {
+    site_name: String,
+    id: String,
+    path: PathBuf,
+    bytes: u64,
+    modified: SystemTime,
+    active: bool,
+    pending: bool,
+    protected_site: bool,
+    deleted: bool,
+}
+
+fn directory_size(root: &FsPath) -> io::Result<u64> {
+    let metadata = fs::symlink_metadata(root)?;
+    if !metadata.file_type().is_dir() {
+        return Err(invalid_data("release path is not a real directory"));
+    }
+
+    let mut pending = vec![root.to_path_buf()];
+    let mut total = 0u64;
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if metadata.file_type().is_dir() {
+                pending.push(entry.path());
+            } else if metadata.file_type().is_file() {
+                total = total
+                    .checked_add(metadata.len())
+                    .ok_or_else(|| invalid_data("release size overflow"))?;
+            } else {
+                return Err(invalid_data("unexpected special file in release"));
+            }
+        }
+    }
+    Ok(total)
+}
+
+fn scan_release_records(
+    root: &FsPath,
+    pending_release: Option<(&str, &str)>,
+) -> io::Result<Vec<ReleaseRecord>> {
+    let mut records = Vec::new();
+    for site_entry in fs::read_dir(root)? {
+        let site_entry = site_entry?;
+        if !site_entry.file_type()?.is_dir() {
+            continue;
+        }
+        let site_name = site_entry
+            .file_name()
+            .into_string()
+            .map_err(|_| invalid_data("site directory name is not UTF-8"))?;
+        if !valid_site(&site_name) {
+            continue;
+        }
+        let site_path = site_entry.path();
+        let releases_path = site_path.join("releases");
+        let releases_metadata = match fs::symlink_metadata(&releases_path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if !releases_metadata.file_type().is_dir() {
+            return Err(invalid_data("releases path is not a real directory"));
+        }
+
+        // A missing or corrupt current pointer is ambiguous. Preserve every
+        // release for that site rather than guessing which one is disposable.
+        let active = current(&site_path).ok();
+        let protect_all = active.is_none();
+
+        for release_entry in fs::read_dir(&releases_path)? {
+            let release_entry = release_entry?;
+            if !release_entry.file_type()?.is_dir() {
+                return Err(invalid_data("unexpected non-directory in releases"));
+            }
+            let id = release_entry
+                .file_name()
+                .into_string()
+                .map_err(|_| invalid_data("release id is not UTF-8"))?;
+            if !valid_release(&id) {
+                return Err(invalid_data("unexpected entry in releases directory"));
+            }
+            let path = release_entry.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            let bytes = directory_size(&path)?;
+            let modified = metadata.modified()?;
+            let pending = pending_release
+                .map(|(pending_site, pending_id)| pending_site == site_name && pending_id == id)
+                .unwrap_or(false);
+            records.push(ReleaseRecord {
+                site_name: site_name.clone(),
+                id: id.clone(),
+                path,
+                bytes,
+                modified,
+                active: active.as_deref() == Some(id.as_str()),
+                pending,
+                protected_site: protect_all,
+                deleted: false,
+            });
+        }
+    }
+    Ok(records)
+}
+
+fn usage_by_site(records: &[ReleaseRecord]) -> BTreeMap<String, u64> {
+    let mut usage = BTreeMap::new();
+    for record in records.iter().filter(|record| !record.deleted) {
+        *usage.entry(record.site_name.clone()).or_insert(0) += record.bytes;
+    }
+    usage
+}
+
+fn host_usage(records: &[ReleaseRecord]) -> u64 {
+    records
+        .iter()
+        .filter(|record| !record.deleted)
+        .map(|record| record.bytes)
+        .sum()
+}
+
+fn remove_release_record(
+    records: &mut [ReleaseRecord],
+    index: usize,
+    report: &mut GcReport,
+) -> io::Result<()> {
+    let path = records[index].path.clone();
+    let bytes = records[index].bytes;
+    let releases_path = path
+        .parent()
+        .ok_or_else(|| invalid_data("release has no parent directory"))?;
+    fs::remove_dir_all(&path)?;
+    sync_dir(releases_path)?;
+    records[index].deleted = true;
+    report.removed_releases += 1;
+    report.freed_bytes = report.freed_bytes.saturating_add(bytes);
+    Ok(())
+}
+
+fn collect_garbage_with_limits(
+    root: &FsPath,
+    pending_release: Option<(&str, &str)>,
+    retain_releases: usize,
+    site_quota_bytes: u64,
+    host_quota_bytes: u64,
+) -> io::Result<GcReport> {
+    let mut records = scan_release_records(root, pending_release)?;
+    let mut report = GcReport::default();
+
+    let mut by_site: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (index, record) in records.iter().enumerate() {
+        by_site.entry(record.site_name.clone()).or_default().push(index);
+    }
+
+    // First apply count-based retention. Always preserve the active release,
+    // the release currently being published, and every release in an
+    // ambiguous/offline site.
+    let mut retention_candidates = Vec::new();
+    for indices in by_site.values_mut() {
+        indices.sort_by(|left, right| {
+            records[*right]
+                .modified
+                .cmp(&records[*left].modified)
+                .then_with(|| records[*right].id.cmp(&records[*left].id))
+        });
+        for (position, index) in indices.iter().copied().enumerate() {
+            let record = &records[index];
+            if position >= retain_releases
+                && !record.active
+                && !record.pending
+                && !record.protected_site
+            {
+                retention_candidates.push(index);
+            }
+        }
+    }
+    for index in retention_candidates {
+        remove_release_record(&mut records, index, &mut report)?;
+    }
+
+    // Then enforce each site's byte quota by removing its oldest disposable
+    // releases. The active and pending releases are never candidates.
+    let site_usage = usage_by_site(&records);
+    for (site_name, mut used) in site_usage {
+        if used <= site_quota_bytes {
+            continue;
+        }
+        let mut candidates: Vec<usize> = records
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| {
+                record.site_name == site_name
+                    && !record.deleted
+                    && !record.active
+                    && !record.pending
+                    && !record.protected_site
+            })
+            .map(|(index, _)| index)
+            .collect();
+        candidates.sort_by(|left, right| {
+            records[*left]
+                .modified
+                .cmp(&records[*right].modified)
+                .then_with(|| records[*left].id.cmp(&records[*right].id))
+        });
+        for index in candidates {
+            if used <= site_quota_bytes {
+                break;
+            }
+            let bytes = records[index].bytes;
+            remove_release_record(&mut records, index, &mut report)?;
+            used = used.saturating_sub(bytes);
+        }
+    }
+
+    // Finally enforce the host-wide quota across all sites, oldest first.
+    let mut used = host_usage(&records);
+    if used > host_quota_bytes {
+        let mut candidates: Vec<usize> = records
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| {
+                !record.deleted
+                    && !record.active
+                    && !record.pending
+                    && !record.protected_site
+            })
+            .map(|(index, _)| index)
+            .collect();
+        candidates.sort_by(|left, right| {
+            records[*left]
+                .modified
+                .cmp(&records[*right].modified)
+                .then_with(|| records[*left].site_name.cmp(&records[*right].site_name))
+                .then_with(|| records[*left].id.cmp(&records[*right].id))
+        });
+        for index in candidates {
+            if used <= host_quota_bytes {
+                break;
+            }
+            let bytes = records[index].bytes;
+            remove_release_record(&mut records, index, &mut report)?;
+            used = used.saturating_sub(bytes);
+        }
+    }
+
+    let final_site_usage = usage_by_site(&records);
+    report.host_usage_bytes = host_usage(&records);
+    report.host_over_quota = report.host_usage_bytes > host_quota_bytes;
+    report.over_quota_sites = final_site_usage
+        .into_iter()
+        .filter(|(_, bytes)| *bytes > site_quota_bytes)
+        .map(|(site, _)| site)
+        .collect();
+    Ok(report)
+}
+
+fn collect_garbage(
+    root: &FsPath,
+    pending_release: Option<(&str, &str)>,
+) -> io::Result<GcReport> {
+    collect_garbage_with_limits(
+        root,
+        pending_release,
+        MAX_RETAINED_RELEASES,
+        MAX_SITE_STORAGE_BYTES,
+        MAX_HOST_STORAGE_BYTES,
+    )
+}
+
+fn storage_usage(root: &FsPath) -> io::Result<(u64, Vec<Value>)> {
+    let records = scan_release_records(root, None)?;
+    let mut sites: BTreeMap<String, (u64, usize)> = BTreeMap::new();
+    for record in records.iter() {
+        let entry = sites.entry(record.site_name.clone()).or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(record.bytes);
+        entry.1 += 1;
+    }
+    let host_bytes = host_usage(&records);
+    let site_values = sites
+        .into_iter()
+        .map(|(site, (used_bytes, release_count))| {
+            json!({
+                "site": site,
+                "used_bytes": used_bytes,
+                "quota_bytes": MAX_SITE_STORAGE_BYTES,
+                "release_count": release_count
+            })
+        })
+        .collect();
+    Ok((host_bytes, site_values))
+}
+
+#[cfg(unix)]
+fn available_disk_bytes(path: &FsPath) -> io::Result<u64> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    let path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| invalid_data("invalid data directory path"))?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: path is a valid NUL-terminated C string and stats points to
+    // writable storage for the statvfs result.
+    let result = unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: statvfs initialized stats after returning success.
+    let stats = unsafe { stats.assume_init() };
+    Ok((stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64))
+}
+
+#[cfg(not(unix))]
+fn available_disk_bytes(_path: &FsPath) -> io::Result<u64> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "disk reserve checks require a Unix filesystem",
+    ))
+}
+
+fn archive_declared_size(body: &Bytes) -> Result<u64, ApiError> {
+    let mut archive =
+        zip::ZipArchive::new(Cursor::new(body.clone())).map_err(|_| bad("invalid ZIP"))?;
+    archive
+        .validate_header_consistency()
+        .map_err(|_| bad("inconsistent or duplicate ZIP entry metadata"))?;
+    if archive.len() > MAX_ENTRIES {
+        return Err(bad("too many ZIP entries"));
+    }
+    let mut total = 0u64;
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index(index)
+            .map_err(|_| bad("invalid ZIP entry"))?;
+        total = total
+            .checked_add(entry.size())
+            .ok_or_else(|| bad("unpacked ZIP size overflow"))?;
+        if total > MAX_UNPACKED {
+            return Err(bad("unpacked ZIP exceeds limit"));
+        }
+    }
+    Ok(total)
+}
+
+fn storage_full() -> ApiError {
+    (
+        StatusCode::INSUFFICIENT_STORAGE,
+        "storage quota or free-space reserve exceeded".into(),
+    )
+}
+
 fn ensure_archive_dir(path: &FsPath) -> Result<(), ApiError> {
     match fs::create_dir_all(path) {
         Ok(()) => Ok(()),
