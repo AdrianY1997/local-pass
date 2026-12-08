@@ -34,3 +34,31 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - Servidor ejecutado con `PAAS_DATA_DIR=/opt/local-paas/deployments`; `scripts/smoke.sh` correcto, identificador `smoke-1796687533-25037`.
 - Prueba manual del gateway con `Host: smoke-1796685555-22173.localhost:8080`: HTTP 404 esperado.
 - Alcance pendiente: stress de archivos ZIP grandes y semántica explícita de entradas con nombres duplicados (GAP-012). No se ha probado corte eléctrico ni recuperación tras crash (GAP-004).
+
+
+## 2026-12-08 — GAP-004, durabilidad y recuperación
+
+### GitHub Actions — PR #3
+
+- Rama `hardening/crash-recovery-durability`, commit `c13cce05151eb2fda0667b3a83e717c5d3edf383`.
+- Workflow [Rust CI](https://github.com/AdrianY1997/local-pass/actions/runs/47950713823): verde.
+- `cargo fmt --all -- --check`, `cargo check --locked`, `cargo test --locked` (22/22), Clippy con `-D warnings`, build y smoke HTTP: correctos.
+- Smoke: `OK: deploy, history, rejected archive, auth, rollback`.
+- Validación manual en WSL2, bloqueo real entre procesos y reinicio con el directorio persistente: pendientes del operador. No fusionar todavía.
+
+### WSL2 — primera validación manual parcial (7 dic 2026)
+
+- El operador arrancó el servidor con `PAAS_DATA_DIR=/opt/local-paas/deployments`; el log de recuperación indicó 0 staging abandonados, 0 punteros temporales y 0 sitios offline.
+- `scripts/smoke.sh`: correcto, sitio `smoke-1796689475-5614`; deploy, history, ZIP rechazado, auth y rollback.
+- El operador consultó `current` y obtuvo `06e893f8-73b6-4891-9304-46b36ef66b29`; el gateway mostró `<h1>version-1</h1>`.
+- **No cuenta como prueba de persistencia tras reinicio:** el transcript no muestra una parada y un segundo arranque entre las lecturas BEFORE y AFTER; ambas consultas se realizaron mientras el servidor seguía arriba.
+- **Pendiente:** intentar una segunda instancia con el mismo directorio de datos y comprobar que falla por `flock`; guardar BEFORE, detener/reiniciar el servidor y consultar AFTER en el proceso nuevo.
+
+### WSL2 — validación manual completada por el operador
+
+- Arranque con `PAAS_DATA_DIR=/opt/local-paas/deployments`: recuperación informó 0 staging abandonados, 0 punteros temporales y 0 sitios offline.
+- `scripts/smoke.sh`: correcto, sitio `smoke-1796689475-5614`; deploy, history, ZIP rechazado, auth y rollback.
+- Exclusión multiproceso: segunda instancia ejecutada con el mismo directorio de datos terminó con `WouldBlock: another local-paas process already owns PAAS_DATA_DIR`; el operador confirmó `OK: segunda instancia rechazada`.
+- Persistencia tras reinicio del proceso: el operador guardó `current=06e893f8-73b6-4891-9304-46b36ef66b29`, reinició el proceso y obtuvo el mismo UUID; comparación no vacía aprobada.
+- Gateway tras el reinicio: HTTP respondió `<h1>version-1</h1>`.
+- Alcance: reinicio normal del proceso y exclusión de instancia validados. No es una prueba de corte eléctrico, pérdida abrupta de energía ni fallo físico del almacenamiento.
