@@ -211,3 +211,30 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - Repetición de `sudo bash scripts/systemd-smoke.sh`: correcta. Salida final: `OK: dedicated user, systemd restart, stop/start and release persistence (smoke-1796702678-441)`.
 - Se verificaron deploy, historial, ZIP rechazado, auth, rollback, restart, stop/start y conservación del release activo y del gateway.
 - Alcance: validación de proceso y ciclo de vida systemd en WSL2. No prueba corte eléctrico, fallo físico de almacenamiento ni disponibilidad 24/7 del host.
+
+
+## GAP-011 — instalación systemd y persistencia SQLite/release aprobadas
+
+### Backup previo a la instalación
+
+- Commit local actualizado a `15af05c`; `cargo build --release --locked` correcto; `apps/` permaneció sin seguimiento y fuera de los commits.
+- Backup creado en `/var/backups/local-paas-gap011.f0E0s2`.
+- `sudo sha256sum -c "$BACKUP/SHA256SUMS"`: binario anterior, unidad systemd y token administrativo, todos `OK`.
+- `sudo diff -qr /var/lib/local-paas/deployments "$BACKUP/deployments"`: sin diferencias. Servicio restaurado a `active` tras la copia.
+
+### Instalación y health
+
+- `sudo bash scripts/install-systemd.sh`: correcto; instalador informó servicio activo como usuario dedicado `local-paas`.
+- Primera consulta de health ocurrió inmediatamente tras el inicio (systemd mostraba 18 ms) y recibió conexión rechazada; al repetir después de la inicialización, ambos puertos estaban escuchando en loopback y `GET /health` respondió HTTP 200 con `{"status":"ok"}`. No se requirió cambio de código ni reinstalación.
+
+### Smoke systemd completo
+
+- Operador ejecutó `sudo bash scripts/systemd-smoke.sh`.
+- Resultado final: `OK: dedicated user, systemd restart, stop/start and catalog/release persistence (smoke-1796707154-17429)`.
+- Smoke interno: deploy, historial, catálogo, ZIP inválido rechazado, autenticación y rollback.
+- Ciclo de servicio: usuario dedicado, `systemctl restart`, `systemctl stop` y `systemctl start`.
+- Persistencia comprobada por el script: el mismo release activo y el mismo `current_release` del catálogo antes/después de restart y stop/start; gateway siguió sirviendo el contenido esperado.
+- El smoke terminó correctamente y dejó el servicio en funcionamiento.
+- CI para el commit de implementación/documentación previo a este registro: [Rust CI run 47992560131](https://github.com/AdrianY1997/local-pass/actions/runs/47992560131), conclusión `success`, commit `15af05c`.
+- PR #9 continúa abierto en Draft y no se ha fusionado. GAP-011 tiene su validación funcional WSL2 completa con alcance acotado; falta revisión final y merge del PR antes de considerar integrado el cambio en `main`.
+

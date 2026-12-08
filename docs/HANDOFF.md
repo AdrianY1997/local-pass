@@ -21,7 +21,7 @@ Repositorio: AdrianY1997/local-pass, rama main. Nombre del producto provisional:
 - PR #6 (GAP-010 systemd) integrado mediante squash `26dc31d370d6d189ce99f54a9474dedbc1bd0c7a`; CI y smoke WSL2 completo aprobados: usuario dedicado, restart, stop/start y persistencia.
 - PR #7 (GAP-009) validado en CI (39/39) y WSL2: Host/Origin/Bearer smoke, deploy/history/rejected archive/rollback/gateway y systemd dedicado con restart/stop/start/persistencia. Cierre acotado: no se probó manualmente slow-upload ni timeout TCP/header; TLS queda diferido hasta ingress.
 - GAP-007 completado con alcance acotado en PR #8 (`refactor/gap-007-modules-config-tracing`): módulos `config.rs`, `security.rs`, `archive.rs`, `storage.rs`, `api.rs`, `gateway.rs` y `observability.rs` extraídos; `main.rs` queda como bootstrap/estado compartido más pruebas. CI 40/40 y validación WSL2 completa, incluida observabilidad JSON, GC, apagado graceful, recuperación y `systemd-smoke.sh` con usuario dedicado, restart, stop/start y persistencia. Evidencia: `smoke-1796702678-441`. PR #8 integrado mediante squash en main: `b3f2b7ddff9a169fc42ab267976efc1a19ad132c`.
-- GAP-011 en progreso en `feat/gap-011-sqlite-catalog`, PR Draft #9. SQLite/SQLx, migración, reconciliación legacy y API autenticada `/api/v1/projects`. WSL2: fmt/check, 48/48 tests, Clippy `-D warnings`, build release y smoke HTTP/seguridad aprobados (`smoke-1796705836-16119`). GitHub Actions [run 47990237576](https://github.com/AdrianY1997/local-pass/actions/runs/47990237576) verde. Importación legacy sobre copia aprobada: 6/6 sitios, 12 releases completas, 6 punteros current, API devuelve 6 proyectos activos con 2 releases cada uno, hashes sin cambios y SQLite modo 0600 propiedad paas:paas. Servicio estable restaurado y confirmado active (running). Pendiente validar la misma persistencia SQLite/releases bajo systemd con backup previo.
+- GAP-011 validado funcionalmente en `feat/gap-011-sqlite-catalog`, PR Draft #9. SQLite/SQLx, migración, reconciliación legacy y API autenticada `/api/v1/projects`. WSL2: fmt/check, 48/48 tests, Clippy `-D warnings`, build release, smoke HTTP/seguridad, importación legacy 6/6 y `systemd-smoke.sh` aprobados. CI [run 47992560131](https://github.com/AdrianY1997/local-pass/actions/runs/47992560131) verde para commit `15af05c`. Backup verificable creado; GAP-011 instalado en systemd; persistencia del catálogo y release activa confirmada tras restart y stop/start. PR sigue abierto en Draft, sin fusionar.
 - Diseño detallado: `docs/GAP-011.md`.
 
 ## Validación WSL2 — GAP-007 completada
@@ -58,20 +58,20 @@ El operador ejecutó en `~/projects/local-paas`, rama `feat/gap-011-sqlite-catal
 - `Cargo.lock` y el formato de los cuatro módulos se consolidaron en el commit anterior; push confirmado.
 - `apps/` permanece sin seguimiento y fuera de los commits. El stash `backup-local-catalog-before-gap011-fix` contiene la prueba Tokio antigua; no aplicarlo.
 
-PR Draft #9 abierto: https://github.com/AdrianY1997/local-pass/pull/9. GitHub Actions [run 47990237576](https://github.com/AdrianY1997/local-pass/actions/runs/47990237576) completó en verde: fmt, check, tests, Clippy, build, validación systemd unit y API smoke/security smoke de CI.
+PR Draft #9 abierto: https://github.com/AdrianY1997/local-pass/pull/9. GitHub Actions [run 47992560131](https://github.com/AdrianY1997/local-pass/actions/runs/47992560131) completó en verde para el commit `15af05c`: fmt, check, tests, Clippy, build, validación systemd unit y API smoke/security smoke de CI.
 
-Los smoke tests WSL2 se ejecutaron con instancia temporal aislada: `scripts/smoke.sh` y `scripts/security-smoke.sh` aprobaron (`smoke-1796705836-16119`). La reconciliación legacy se probó sobre una copia consistente de `/var/lib/local-paas/deployments`: `imported_sites: 6`; la API devolvió los seis proyectos activos con dos releases cada uno; manifiesto SHA-256 antes/después idéntico; SQLite creado con modo 0600 y propietario `paas:paas`. El servicio estable se restauró manualmente después de que el primer `systemctl is-active` mostrara `inactive`; el operador confirmó posteriormente `active (running)` (PID 4585). La rama GAP-011 aún no se ha instalado en systemd. Siguiente: backup verificable de datos, binario y unidad; instalación controlada de GAP-011 y prueba de persistencia SQLite/releases mediante restart y stop/start. Nunca apuntar la prueba temporal al directorio real del servicio.
+Los smoke tests WSL2 se ejecutaron con instancia temporal aislada: `scripts/smoke.sh` y `scripts/security-smoke.sh` aprobaron (`smoke-1796705836-16119`). La reconciliación legacy se probó sobre una copia consistente: `imported_sites: 6`; la API devolvió seis proyectos activos con dos releases cada uno; manifiesto SHA-256 antes/después idéntico; SQLite modo 0600 y propietario `paas:paas`. Antes de instalar se respaldaron datos, binario, unidad y token en `/var/backups/local-paas-gap011.f0E0s2`; `sha256sum -c` y comparación de datos aprobaron. GAP-011 se instaló en systemd; health respondió HTTP 200 y `scripts/systemd-smoke.sh` aprobó: usuario dedicado, deploy, historial, catálogo, ZIP rechazado, auth, rollback, restart, stop/start y persistencia de catálogo/release (`smoke-1796707154-17429`). PR #9 permanece Draft y sin fusionar. Nunca apuntar una prueba temporal al directorio real del servicio.
 
-### Criterios pendientes
+### Criterios de aceptación verificados
 
 1. Compilación, formato, Clippy y 48/48 pruebas confirmados en WSL2.
-2. PR Draft #9 y CI verde confirmados: run `47990237576`.
+2. PR Draft #9 y CI verde confirmados para commit `15af05c`: run `47992560131`.
 3. `scripts/smoke.sh` y `scripts/security-smoke.sh` aprobados en WSL2 con directorio temporal aislado (`smoke-1796705836-16119`).
 4. Importación legacy sobre copia aprobada: `imported_sites: 6`; seis proyectos activos y dos releases por proyecto; SHA-256 de releases/current sin diferencias; SQLite 0600 `paas:paas`.
-5. Respaldar datos, binario y unidad; instalar GAP-011 de forma controlada y validar persistencia de SQLite/releases a través de restart/stop/start de systemd. El servicio estable está restaurado en `active (running)`; aún ejecuta el binario previamente instalado.
-6. Actualizar `docs/VALIDATION_LOG.md` con las evidencias funcionales y cerrar GAP-011 con alcance acotado.
+5. Backup de datos, binario, unidad y token verificado (`/var/backups/local-paas-gap011.f0E0s2`); GAP-011 instalado mediante `scripts/install-systemd.sh`; health HTTP 200.
+6. `sudo bash scripts/systemd-smoke.sh` aprobado (`smoke-1796707154-17429`): usuario dedicado, deploy/history/catalog, ZIP rechazado, auth, rollback, restart, stop/start y persistencia SQLite/release. Evidencia registrada en `docs/VALIDATION_LOG.md`.
 
-No etiquetar v0.2.0 hasta completar los criterios de aceptación. Mantener API/gateway en loopback; no exponer este prototipo a Internet.
+La validación de GAP-011 está completa con alcance acotado; el PR #9 continúa en Draft y no se ha fusionado. Antes de etiquetar v0.2.0 falta revisión final y merge del PR, además de validar el dashboard contra la API real. Mantener API/gateway en loopback; no exponer este prototipo a Internet.
 
 Consultar ROADMAP.md, GAPS.md y GAP-011.md antes de modificar el alcance.
 
