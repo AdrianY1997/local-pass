@@ -61,7 +61,7 @@ TLS is intentionally deferred until the domain/ingress phase. Before any public 
 
 ## Validation checklist
 
-- [ ] CI: formatting, check, tests, Clippy with `-D warnings`, build and HTTP smoke.
+- [ ] CI: formatting, check, tests, Clippy with `-D warnings`, build, deployment smoke and `scripts/security-smoke.sh`.
 - [ ] WSL2: API rejects hostile Host and cross-origin Origin; same-origin and CLI requests still work.
 - [ ] WSL2: Bearer auth accepts exact token, rejects altered/short token; admin rate limit returns 429 with Retry-After.
 - [ ] WSL2: oversized/slow upload is rejected before deployment side effects; existing release remains active.
