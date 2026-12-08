@@ -332,6 +332,14 @@ fn ensure_archive_dir(path: &FsPath) -> Result<(), ApiError> {
 }
 
 fn unpack(body: Bytes, target: &FsPath) -> Result<(), ApiError> {
+    unpack_with_limit(body, target, MAX_UNPACKED)
+}
+
+fn unpack_with_limit(
+    body: Bytes,
+    target: &FsPath,
+    max_unpacked: u64,
+) -> Result<(), ApiError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(body)).map_err(|_| bad("invalid ZIP"))?;
     if archive.len() > MAX_ENTRIES {
         return Err(bad("too many ZIP entries"));
@@ -360,7 +368,7 @@ fn unpack(body: Bytes, target: &FsPath) -> Result<(), ApiError> {
             ensure_archive_dir(&path)?;
             continue;
         }
-        let remaining = MAX_UNPACKED - total;
+        let remaining = max_unpacked - total;
         if entry.size() > remaining {
             return Err(bad("unpacked ZIP exceeds limit"));
         }
