@@ -658,7 +658,9 @@ fn available_disk_bytes(_path: &FsPath) -> io::Result<u64> {
     ))
 }
 
-CIENT_STORAGE,
+fn storage_full() -> ApiError {
+    (
+        StatusCode::INSUFFICIENT_STORAGE,
         "storage quota or free-space reserve exceeded".into(),
     )
 }
