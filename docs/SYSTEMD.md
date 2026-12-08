@@ -62,7 +62,7 @@ Con el binario y servicio instalados, ejecuta:
 sudo bash scripts/systemd-smoke.sh
 ```
 
-El script verifica que el servicio se ejecute como `local-paas`, ejecuta el smoke normal, reinicia el servicio, lo detiene y vuelve a iniciarlo. Comprueba que el mismo release activo y el gateway sobreviven a ambos ciclos.
+El script verifica que el servicio se ejecute como `local-paas`, ejecuta el smoke normal, reinicia el servicio, lo detiene y vuelve a iniciarlo. Comprueba que el mismo release activo y el gateway sobreviven a ambos ciclos. Antes de empezar limpia el contador histórico de `StartLimitBurst` para que varios intentos manuales seguidos no bloqueen la prueba; no cambia los límites configurados en la unidad. Los errores de conexión transitorios durante el apagado esperado se silencian.
 
 ## Apagado limpio
 
