@@ -1005,8 +1005,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::archive::{unpack, unpack_with_limit, MAX_ENTRIES, MAX_UNPACKED};
+    use super::*;
     use std::io::{Cursor, Write};
     #[test]
     fn site_validation() {
