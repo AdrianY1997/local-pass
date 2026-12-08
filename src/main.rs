@@ -442,7 +442,10 @@ fn scan_release_records(
 fn usage_by_site(records: &[ReleaseRecord]) -> BTreeMap<String, u64> {
     let mut usage = BTreeMap::new();
     for record in records.iter().filter(|record| !record.deleted) {
-        *usage.entry(record.site_name.clone()).or_insert(0) += record.bytes;
+        usage
+            .entry(record.site_name.clone())
+            .and_modify(|bytes: &mut u64| *bytes = bytes.saturating_add(record.bytes))
+            .or_insert(record.bytes);
     }
     usage
 }
@@ -451,8 +454,7 @@ fn host_usage(records: &[ReleaseRecord]) -> u64 {
     records
         .iter()
         .filter(|record| !record.deleted)
-        .map(|record| record.bytes)
-        .sum()
+        .fold(0u64, |total, record| total.saturating_add(record.bytes))
 }
 
 fn remove_release_record(
@@ -610,7 +612,7 @@ fn storage_usage(root: &FsPath) -> io::Result<(u64, Vec<Value>)> {
     for record in records.iter() {
         let entry = sites.entry(record.site_name.clone()).or_insert((0, 0));
         entry.0 = entry.0.saturating_add(record.bytes);
-        entry.1 += 1;
+        entry.1 = entry.1.saturating_add(1);
     }
     let host_bytes = host_usage(&records);
     let site_values = sites
@@ -1094,6 +1096,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         token: Arc::from(token),
         admission: Arc::new(Semaphore::new(MAX_ADMIN_IN_FLIGHT)),
         storage_lock: Arc::new(Mutex::new(())),
+        release_lock: Arc::new(RwLock::new(())),
     };
     let api = api_router(state.clone());
     let gateway = gateway_router(state);
