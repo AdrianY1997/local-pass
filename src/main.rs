@@ -1,7 +1,7 @@
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Extension, Path, Request, State},
-    http::{header, HeaderMap, Method, StatusCode},
+    http::{header, uri::Authority, HeaderMap, Method, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -10,7 +10,7 @@ use axum::{
 use serde_json::{json, Value};
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Cursor, Read},
+    io::{self, Cursor, Read, Write},
     path::{Component, Path as FsPath, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -114,6 +114,21 @@ fn activate(site: &FsPath, id: &str) -> io::Result<()> {
     }
     Ok(())
 }
+fn ensure_archive_dir(path: &FsPath) -> Result<(), ApiError> {
+    match fs::create_dir_all(path) {
+        Ok(()) => Ok(()),
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Err(bad("conflicting ZIP paths"))
+        }
+        Err(err) => Err(internal(err)),
+    }
+}
+
 fn unpack(body: Bytes, target: &FsPath) -> Result<(), ApiError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(body)).map_err(|_| bad("invalid ZIP"))?;
     if archive.len() > MAX_ENTRIES {
@@ -140,7 +155,7 @@ fn unpack(body: Bytes, target: &FsPath) -> Result<(), ApiError> {
         }
         let path = target.join(relative);
         if entry.is_dir() {
-            fs::create_dir_all(path).map_err(internal)?;
+            ensure_archive_dir(&path)?;
             continue;
         }
         let remaining = MAX_UNPACKED - total;
@@ -148,18 +163,49 @@ fn unpack(body: Bytes, target: &FsPath) -> Result<(), ApiError> {
             return Err(bad("unpacked ZIP exceeds limit"));
         }
         if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(internal)?;
+            ensure_archive_dir(parent)?;
         }
         let mut out = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(path)
-            .map_err(|_| bad("duplicate or invalid ZIP path"))?;
-        let count = io::copy(&mut (&mut entry).take(remaining + 1), &mut out).map_err(internal)?;
-        if count > remaining {
-            return Err(bad("unpacked ZIP exceeds limit"));
+            .open(&path)
+            .map_err(|err| {
+                if err.kind() == io::ErrorKind::AlreadyExists {
+                    bad("duplicate ZIP path")
+                } else {
+                    internal(err)
+                }
+            })?;
+
+        // Read ZIP data separately from disk writes so corrupt entry data/CRC
+        // is reported as a client error rather than a storage failure.
+        let extraction = (|| -> Result<u64, ApiError> {
+            let mut written = 0u64;
+            let mut buffer = [0u8; 16 * 1024];
+            loop {
+                let count = entry
+                    .read(&mut buffer)
+                    .map_err(|_| bad("invalid ZIP entry data"))?;
+                if count == 0 {
+                    break;
+                }
+                let count = count as u64;
+                if count > remaining.saturating_sub(written) {
+                    return Err(bad("unpacked ZIP exceeds limit"));
+                }
+                out.write_all(&buffer[..count as usize]).map_err(internal)?;
+                written += count;
+            }
+            Ok(written)
+        })();
+        match extraction {
+            Ok(written) => total += written,
+            Err(error) => {
+                drop(out);
+                let _ = fs::remove_file(&path);
+                return Err(error);
+            }
         }
-        total += count;
     }
     if !target.join("index.html").is_file() {
         return Err(bad("index.html must be at the root of the ZIP"));
@@ -268,7 +314,19 @@ async fn serve_site(State(state): State<AppState>, request: Request) -> Response
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    let name = host.split(':').next().unwrap_or("").to_ascii_lowercase();
+    let authority = match host.parse::<Authority>() {
+        Ok(authority) => authority,
+        Err(_) => return (StatusCode::NOT_FOUND, "unknown site").into_response(),
+    };
+    if authority.as_str().contains('@') {
+        return (StatusCode::NOT_FOUND, "unknown site").into_response();
+    }
+    if let Some((_, raw_port)) = authority.as_str().rsplit_once(':') {
+        if raw_port.parse::<u16>().ok() != Some(8081) {
+            return (StatusCode::NOT_FOUND, "unknown site").into_response();
+        }
+    }
+    let name = authority.host().to_ascii_lowercase();
     let Some(site) = name.strip_suffix(".localhost").filter(|s| valid_site(s)) else {
         return (StatusCode::NOT_FOUND, "use http://<site>.localhost:8081/").into_response();
     };
@@ -310,6 +368,10 @@ fn api_router(state: AppState) -> Router {
         .with_state(state)
 }
 
+fn gateway_router(state: AppState) -> Router {
+    Router::new().fallback(serve_site).with_state(state)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let token = std::env::var("PAAS_TOKEN").unwrap_or_default();
@@ -325,7 +387,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         storage_lock: Arc::new(Mutex::new(())),
     };
     let api = api_router(state.clone());
-    let gateway = Router::new().fallback(serve_site).with_state(state);
+    let gateway = gateway_router(state);
     let api_listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
     let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:8081").await?;
     println!("API: http://localhost:8080 | sites: http://<site>.localhost:8081");
@@ -379,8 +441,7 @@ mod tests {
         }
     }
 
-    fn archive(files: &[(&str, &str)]) -> Bytes {
-        use std::io::Write;
+    fn archive_bytes(files: &[(&str, &str)]) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, text) in files {
             writer
@@ -388,7 +449,90 @@ mod tests {
                 .unwrap();
             writer.write_all(text.as_bytes()).unwrap();
         }
+        writer.finish().unwrap().into_inner()
+    }
+
+    fn archive(files: &[(&str, &str)]) -> Bytes {
+        Bytes::from(archive_bytes(files))
+    }
+
+    fn many_entry_archive(count: usize) -> Bytes {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for index in 0..count {
+            writer
+                .start_file(
+                    format!("asset-{index}.txt"),
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+        }
         Bytes::from(writer.finish().unwrap().into_inner())
+    }
+
+    fn central_entry_offset(bytes: &[u8], name: &str) -> usize {
+        let mut offset = 0;
+        while offset + 46 <= bytes.len() {
+            if &bytes[offset..offset + 4] == b"PK\x01\x02" {
+                let name_len =
+                    u16::from_le_bytes([bytes[offset + 28], bytes[offset + 29]]) as usize;
+                let extra_len =
+                    u16::from_le_bytes([bytes[offset + 30], bytes[offset + 31]]) as usize;
+                let comment_len =
+                    u16::from_le_bytes([bytes[offset + 32], bytes[offset + 33]]) as usize;
+                let end = offset + 46 + name_len + extra_len + comment_len;
+                if end > bytes.len() {
+                    break;
+                }
+                if &bytes[offset + 46..offset + 46 + name_len] == name.as_bytes() {
+                    return offset;
+                }
+                offset = end;
+            } else {
+                offset += 1;
+            }
+        }
+        panic!("central directory entry not found: {name}");
+    }
+
+    fn patch_entry_as_unix_type(bytes: &mut [u8], name: &str, mode: u32) {
+        let offset = central_entry_offset(bytes, name);
+        // Host OS = Unix; external attributes store st_mode in the high word.
+        bytes[offset + 5] = 3;
+        bytes[offset + 38..offset + 42].copy_from_slice(&(mode << 16).to_le_bytes());
+    }
+
+    fn patch_entry_crc(bytes: &mut [u8], name: &str, crc: u32) {
+        let offset = central_entry_offset(bytes, name);
+        bytes[offset + 16..offset + 20].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    fn patch_entry_unpacked_size(bytes: &mut [u8], name: &str, size: u32) {
+        let offset = central_entry_offset(bytes, name);
+        bytes[offset + 24..offset + 28].copy_from_slice(&size.to_le_bytes());
+    }
+
+    fn extracted_target(dir: &TestDir) -> PathBuf {
+        let target = dir.0.join("extract");
+        fs::create_dir(&target).unwrap();
+        target
+    }
+
+    fn prepare_gateway_site(dir: &TestDir) {
+        let site = dir.0.join("demo");
+        let release = Uuid::new_v4().to_string();
+        let release_dir = site.join("releases").join(&release);
+        fs::create_dir_all(&release_dir).unwrap();
+        fs::write(release_dir.join("index.html"), "gateway-ok").unwrap();
+        fs::write(site.join("current"), release).unwrap();
+    }
+
+    fn gateway_request(host: &str) -> Request {
+        Request::builder()
+            .method(Method::GET)
+            .uri("/")
+            .header(header::HOST, host)
+            .body(Body::empty())
+            .unwrap()
     }
 
     fn request(method: Method, uri: &str, body: Body, auth: bool) -> Request {
@@ -529,5 +673,121 @@ mod tests {
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(fs::read_dir(site.join("releases")).unwrap().count(), 0);
         assert!(site.join("current").is_dir());
+    }
+    #[test]
+    fn unpack_rejects_malformed_zip() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let error = unpack(Bytes::from_static(b"not a ZIP archive"), &target).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn unpack_requires_index_at_archive_root() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let error = unpack(archive(&[("nested/index.html", "nested")]), &target).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn unpack_rejects_file_directory_path_collisions() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let error = unpack(
+            archive(&[("index.html", "file"), ("index.html/child.txt", "child")]),
+            &target,
+        )
+        .unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn unpack_rejects_symlink_entries() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let mut bytes = archive_bytes(&[("index.html", "target")]);
+        patch_entry_as_unix_type(&mut bytes, "index.html", 0o120777);
+        let error = unpack(Bytes::from(bytes), &target).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert!(!target.join("index.html").exists());
+    }
+
+    #[test]
+    fn unpack_rejects_special_file_entries() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let mut bytes = archive_bytes(&[("index.html", "fifo")]);
+        patch_entry_as_unix_type(&mut bytes, "index.html", 0o010644);
+        let error = unpack(Bytes::from(bytes), &target).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert!(!target.join("index.html").exists());
+    }
+
+    #[test]
+    fn unpack_rejects_corrupt_entry_crc_as_client_error() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let mut bytes = archive_bytes(&[("index.html", "valid-content")]);
+        patch_entry_crc(&mut bytes, "index.html", 0);
+        let error = unpack(Bytes::from(bytes), &target).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert!(!target.join("index.html").exists());
+    }
+
+    #[test]
+    fn unpack_rejects_declared_unpacked_size_over_limit() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let mut bytes = archive_bytes(&[("index.html", "small")]);
+        patch_entry_unpacked_size(&mut bytes, "index.html", (MAX_UNPACKED + 1) as u32);
+        let error = unpack(Bytes::from(bytes), &target).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert!(!target.join("index.html").exists());
+    }
+
+    #[test]
+    fn unpack_rejects_too_many_entries_before_extraction() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let error = unpack(many_entry_archive(MAX_ENTRIES + 1), &target).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn gateway_serves_exact_local_authority() {
+        let dir = TestDir::new();
+        prepare_gateway_site(&dir);
+        let response = gateway_router(test_state(&dir))
+            .oneshot(gateway_request("demo.localhost:8081"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"gateway-ok");
+    }
+
+    #[tokio::test]
+    async fn gateway_rejects_host_confusion_and_unexpected_ports() {
+        let dir = TestDir::new();
+        prepare_gateway_site(&dir);
+        let gateway = gateway_router(test_state(&dir));
+        for host in [
+            "demo.localhost:8081.attacker",
+            "demo.localhost:8080",
+            "demo.localhost.evil:8081",
+            "user@demo.localhost:8081",
+            "demo.localhost:invalid",
+        ] {
+            let response = gateway
+                .clone()
+                .oneshot(gateway_request(host))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "host: {host}");
+        }
     }
 }

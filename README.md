@@ -9,8 +9,8 @@ Diseñado para Linux/WSL2 y pruebas locales de un solo administrador.
 - Publicación manual de ZIP con `index.html` en la raíz, versiones independientes, historial y rollback.
 - Selección de sitio por `Host: <site>.localhost:8081`.
 - Activación por reemplazo atómico del puntero `current` en el sistema de archivos Linux.
-- Token de administrador, límites de ZIP (32 MiB comprimidos, 128 MiB expandidos, 5000 entradas), validación de rutas y rechazo de enlaces simbólicos.
-- **Base v0.1 validada en Ubuntu-PaaS/WSL2:** el operador reportó `cargo check`, 2 pruebas unitarias y `scripts/smoke.sh` correctos el 7 de diciembre de 2026. El endurecimiento posterior requiere volver a ejecutar las pruebas; consultar `docs/GAPS.md`.
+- Token de administrador, límites de ZIP (32 MiB comprimidos, 128 MiB expandidos, 5000 entradas), extracción por streaming, validación de rutas y rechazo de enlaces simbólicos/archivos especiales.
+- **Base v0.1 y endurecimiento ZIP/gateway validados en Ubuntu/WSL2 (7 dic 2026):** 17/17 pruebas, fmt, check, Clippy con `-D warnings`, smoke deploy/history/rejected archive/auth/rollback y rechazo de Host con puerto incorrecto. Consultar `docs/VALIDATION_LOG.md` y `docs/GAPS.md`.
 - **No apto para Internet:** HTTP sin TLS, sin cuotas acumuladas, backups, autenticación multiusuario, rate limits ni endurecimiento de producción. No ejecuta builds ni código de los ZIP. No hay Docker, GitHub, SSR ni dashboard todavía. No soporta fallback SPA, URLs de versiones públicas ni deploy previews aún.
 
 ## WSL2 (Ubuntu)
