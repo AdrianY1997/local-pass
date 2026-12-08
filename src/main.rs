@@ -755,6 +755,30 @@ mod tests {
         let offset = central_entry_offset(bytes, name);
         bytes[offset + 24..offset + 28].copy_from_slice(&size.to_le_bytes());
     }
+ 
+    fn patch_entry_name(bytes: &mut [u8], old: &str, new: &str) {
+        assert_eq!(old.len(), new.len());
+        let central = central_entry_offset(bytes, old);
+        let local = u32::from_le_bytes([
+            bytes[central + 42],
+            bytes[central + 43],
+            bytes[central + 44],
+            bytes[central + 45],
+        ]) as usize;
+        assert_eq!(&bytes[local..local + 4], b"PK\x03\x04");
+        let local_name_len =
+            u16::from_le_bytes([bytes[local + 26], bytes[local + 27]]) as usize;
+        assert_eq!(local_name_len, old.len());
+        bytes[local + 30..local + 30 + local_name_len].copy_from_slice(new.as_bytes());
+        bytes[central + 46..central + 46 + old.len()].copy_from_slice(new.as_bytes());
+    }
+
+    fn duplicate_path_archive() -> Vec<u8> {
+        let mut bytes = archive_bytes(&[("index.html", "first"), ("other.html", "second")]);
+        patch_entry_name(&mut bytes, "other.html", "index.html");
+        bytes
+    }
+
 
     fn extracted_target(dir: &TestDir) -> PathBuf {
         let target = dir.0.join("extract");
