@@ -1,6 +1,6 @@
 # GAP-004 — Durabilidad y recuperación
 
-Estado: CI aprobada (22/22) y validación WSL2 parcial aprobada; bloqueo multiproceso y persistencia después de un reinicio posterior al deploy pendientes.
+Estado: CERRADO CON ALCANCE ACOTADO. CI 22/22 y validación manual WSL2 aprobadas: bloqueo multiproceso, reinicio normal con `current` conservado y gateway correcto. No se ha probado corte eléctrico ni fallo físico del almacenamiento.
 
 ## Exclusión de instancia
 
@@ -43,9 +43,9 @@ La suite incluye pruebas para:
 - Mantener offline un site con puntero corrupto.
 - Rechazar un puntero a una release incompleta.
 
-## Validación WSL2
+## Validación WSL2 completada
 
-CI y pruebas unitarias están aprobadas. El operador confirmó arranque/recovery log y smoke (`smoke-1796689475-5614`), pero aún no ha ejecutado el bloqueo entre dos procesos ni un reinicio entre las lecturas BEFORE y AFTER. Completar estos pasos antes de integrar.
+El operador confirmó CI (22/22), arranque/recovery log, smoke (`smoke-1796689475-5614`), rechazo de una segunda instancia con `WouldBlock`, conservación de `current=06e893f8-73b6-4891-9304-46b36ef66b29` después de reiniciar el proceso y gateway sirviendo `version-1`. GAP-004 queda cerrado con alcance acotado.
 
 En WSL2, detener el servidor anterior antes de actualizar:
 
