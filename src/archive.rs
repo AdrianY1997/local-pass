@@ -54,7 +54,7 @@ pub(super) fn unpack(body: Bytes, target: &FsPath) -> Result<u64, ApiError> {
     unpack_with_limit(body, target, MAX_UNPACKED)
 }
 
-fn unpack_with_limit(body: Bytes, target: &FsPath, max_unpacked: u64) -> Result<u64, ApiError> {
+pub(super) fn unpack_with_limit(body: Bytes, target: &FsPath, max_unpacked: u64) -> Result<u64, ApiError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(body)).map_err(|_| bad("invalid ZIP"))?;
     // This validates local/central header agreement, overlapping entries,
     // and rejects duplicate names in the central directory.
