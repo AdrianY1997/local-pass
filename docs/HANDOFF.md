@@ -9,7 +9,7 @@ Repositorio: AdrianY1997/local-pass, rama main. Nombre del producto provisional:
 - Token: /opt/local-paas/secrets/api-token (nunca publicar ni copiar al repo).
 - API loopback 8080; gateway loopback 8081.
 - Frontend: docs/FRONTEND_DESIGN.md, especialista externo. Mantener contratos v0.1 y coordinar cambios.
-- Endurecimiento inicial validado por el operador: cargo check --locked OK, 7/7 pruebas, clippy OK y fmt ejecutado. Smoke del lote y reinicio todavía pendientes. No etiquetar v0.2.0.
+- Base de endurecimiento y GAP-007 validados por el operador en WSL2; ver `docs/VALIDATION_LOG.md`. GAP-011 está en desarrollo. No etiquetar v0.2.0 hasta cerrar sus criterios y validar el dashboard contra la API real.
 
 ## Estado actual
 
