@@ -133,6 +133,32 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - `bash -n` de ambos scripts, `systemd-analyze verify`, fmt, check, 36/36 tests, Clippy, build y smoke HTTP aprobados.
 - Validación manual de instalación, identidad del servicio, credencial systemd y persistencia en WSL2 pendiente.
 
+## GAP-011 — CI y smoke HTTP/seguridad WSL2 aprobados
+
+### GitHub Actions — PR Draft #9
+
+- PR: [#9](https://github.com/AdrianY1997/local-pass/pull/9), rama `feat/gap-011-sqlite-catalog`.
+- Workflow [Rust CI, run 47990237576](https://github.com/AdrianY1997/local-pass/actions/runs/47990237576): completado con conclusión `success`.
+- Job `Validate Rust and deployment smoke test`: todos los pasos ejecutados terminaron `success`: validación shell/systemd, fmt, check, unit tests, Clippy, build, systemd unit, API smoke test. El paso de log en fallo se omitió como corresponde.
+- PR permanece Draft, abierto y sin fusionar.
+
+### WSL2 — validación manual del operador
+
+- Se detuvo temporalmente `local-paas.service` y se ejecutó `target/release/local-paas` con un `PAAS_DATA_DIR` recién creado bajo `/tmp/local-paas-gap011.*` y un token efímero.
+- SQLite aplicó correctamente la migración embebida y arrancó con WAL/FULL; log `catalog.reconciliation.completed` informó `imported_sites: 0`, esperado porque el directorio temporal estaba vacío.
+- `scripts/smoke.sh`: correcto; identificador `smoke-1796705836-16119`. Cobertura reportada: deploy, history, catálogo, ZIP rechazado, auth y rollback.
+- `scripts/security-smoke.sh`: correcto. Host allowlist, same-origin, Bearer auth y códigos HTTP de seguridad.
+- El proceso temporal recibió Ctrl+C y registró `process.stopped` tras graceful shutdown.
+- El operador volvió a iniciar `local-paas.service` y confirmó `active (running)`.
+- Alcance: smoke aislado y restauración del servicio estable aprobados. Esto **no** prueba la importación de sitios legacy ni la persistencia de la nueva SQLite durante el ciclo systemd, ya que la prueba se realizó en un directorio temporal vacío y no se instaló la rama sobre el servicio estable.
+
+### Siguiente validación requerida
+
+- Hacer una copia consistente del directorio persistente de datos (detener servicio durante la copia o usar el procedimiento de backup documentado).
+- Probar reconciliación de sitios legacy exclusivamente sobre la copia; verificar que se importan solo sitios con releases completas y que no se alteran releases ni `current`.
+- Después, con backup verificable y ventana de mantenimiento, validar persistencia SQLite y releases en restart/stop/start de systemd.
+- No apuntar el binario temporal ni scripts de prueba al directorio real de producción/desarrollo persistente.
+
 ## GAP-011 — validación local WSL2 de compilación y regresión
 
 - Rama: `feat/gap-011-sqlite-catalog`.
