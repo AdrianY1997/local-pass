@@ -1062,7 +1062,10 @@ fn api_router(state: AppState) -> Router {
         .route("/sites/{site}/rollback/{id}", post(rollback))
         .route("/usage", get(usage))
         .route("/gc", post(garbage_collect))
-        .route_layer(middleware::from_fn_with_state(state.clone(), security::admin_guard))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            security::admin_guard,
+        ))
         .route("/health", get(health))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD))
         .layer(middleware::from_fn(security::api_request_guard))
@@ -1928,7 +1931,10 @@ mod tests {
 
     #[test]
     fn bearer_token_comparison_checks_all_bytes_and_exact_length() {
-        assert!(security::constant_time_eq(TOKEN.as_bytes(), TOKEN.as_bytes()));
+        assert!(security::constant_time_eq(
+            TOKEN.as_bytes(),
+            TOKEN.as_bytes()
+        ));
         let mut wrong = TOKEN.as_bytes().to_vec();
         let last = wrong.len() - 1;
         wrong[last] ^= 1;
