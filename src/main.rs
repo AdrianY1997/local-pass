@@ -2080,6 +2080,70 @@ mod tests {
             .unwrap();
     }
 
+    #[test]
+    fn bearer_token_comparison_checks_all_bytes_and_exact_length() {
+        assert!(constant_time_eq(TOKEN.as_bytes(), TOKEN.as_bytes()));
+        let mut wrong = TOKEN.as_bytes().to_vec();
+        let last = wrong.len() - 1;
+        wrong[last] ^= 1;
+        assert!(!constant_time_eq(TOKEN.as_bytes(), &wrong));
+        assert!(!constant_time_eq(&TOKEN.as_bytes()[..TOKEN.len() - 1], TOKEN.as_bytes()));
+    }
+
+    #[tokio::test]
+    async fn api_rejects_dns_rebinding_and_cross_origin_requests() {
+        let dir = TestDir::new();
+        let api = api_router(test_state(&dir));
+
+        let mut wrong_host = request(Method::GET, "/health", Body::empty(), false);
+        wrong_host.headers_mut().insert(
+            header::HOST,
+            header::HeaderValue::from_static("attacker.example:8080"),
+        );
+        let response = api.clone().oneshot(wrong_host).await.unwrap();
+        assert_eq!(response.status(), StatusCode::MISDIRECTED_REQUEST);
+
+        let mut wrong_origin = request(Method::GET, "/health", Body::empty(), false);
+        wrong_origin.headers_mut().insert(
+            header::ORIGIN,
+            header::HeaderValue::from_static("http://attacker.example"),
+        );
+        let response = api.clone().oneshot(wrong_origin).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let mut same_origin = request(Method::GET, "/health", Body::empty(), false);
+        same_origin.headers_mut().insert(
+            header::ORIGIN,
+            header::HeaderValue::from_static("http://127.0.0.1:8080"),
+        );
+        let response = api.oneshot(same_origin).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        assert_eq!(
+            response.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_rate_limit_returns_retry_after() {
+        let dir = TestDir::new();
+        let state = test_state(&dir);
+        {
+            let mut limit = state.rate_limit.lock().unwrap();
+            limit.requests = MAX_ADMIN_REQUESTS_PER_MINUTE;
+        }
+        let response = api_router(state)
+            .oneshot(request(Method::GET, "/usage", Body::empty(), true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(response.headers().contains_key(header::RETRY_AFTER));
+    }
+
     #[tokio::test]
     async fn usage_and_gc_endpoints_require_authentication() {
         let dir = TestDir::new();
