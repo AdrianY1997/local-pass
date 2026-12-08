@@ -1175,7 +1175,7 @@ mod tests {
         let payload: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(payload["items"].as_array().unwrap().len(), 1);
         assert_eq!(payload["items"][0]["slug"], "zeta");
-        assert_eq!(payload["pagination"]["next_cursor"], Value::Null);
+        assert!(payload["pagination"]["next_cursor"].is_null());
 
         let patch = Request::builder()
             .method(Method::PATCH)
@@ -1227,7 +1227,7 @@ mod tests {
             .await
             .unwrap();
         let payload: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(payload["project"]["display_name"], Value::Null);
+        assert!(payload["project"]["display_name"].is_null());
         assert_eq!(payload["project"]["description"], "Managed by Local PaaS");
     }
 
