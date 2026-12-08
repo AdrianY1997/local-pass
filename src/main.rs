@@ -1,3 +1,7 @@
+mod config;
+
+use config::Config;
+
 use axum::{
     body::{Body, Bytes},
     extract::{DefaultBodyLimit, Extension, FromRequest, Path, Request, State},
@@ -1229,21 +1233,9 @@ async fn shutdown_signal() {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // systemd supplies the secret through a private credential directory.
-    // Keep PAAS_TOKEN as a convenient development fallback.
-    let token = if let Some(directory) = std::env::var_os("CREDENTIALS_DIRECTORY") {
-        fs::read_to_string(PathBuf::from(directory).join("api-token"))?
-    } else {
-        std::env::var("PAAS_TOKEN").unwrap_or_default()
-    };
-    let token = token.trim().to_owned();
-    if !(32..=128).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err(
-            "set PAAS_TOKEN or provide a valid systemd api-token credential (32–128 alphanumeric characters)"
-                .into(),
-        );
-    }
-    let root = PathBuf::from(std::env::var("PAAS_DATA_DIR").unwrap_or_else(|_| "data".into()));
+    let config = Config::load()?;
+    let token = config.token;
+    let root = config.data_dir;
     fs::create_dir_all(&root)?;
     let root = fs::canonicalize(root)?;
     let _process_lock = acquire_process_lock(&root).map_err(|err| {
