@@ -411,7 +411,7 @@ async fn list_projects(
         .map_err(internal)?;
     let has_more = records.len() > limit;
     if has_more {
-        records.pop();
+        let _ = records.pop();
     }
 
     let root = state.root.clone();
