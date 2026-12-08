@@ -1,6 +1,6 @@
 # GAPS — Registro de brechas
 
-Fecha: 2026-12-07. Alcance: auditoría de v0.1, endurecimiento inicial y preparación de CI previo a v0.2.0.
+Fecha: 2026-12-08. Alcance: auditoría de v0.1, endurecimiento inicial y preparación de CI previo a v0.2.0.
 
 Estados: PENDIENTE, IMPLEMENTADO / VALIDACIÓN PENDIENTE, CERRADO (evidencia registrada), CERRADO CON ALCANCE ACOTADO. Una revisión estática no sustituye pruebas ejecutadas.
 
@@ -10,14 +10,14 @@ Estados: PENDIENTE, IMPLEMENTADO / VALIDACIÓN PENDIENTE, CERRADO (evidencia reg
 | GAP-002 | Alta | Concurrencia de deploy/rollback/history y admisión ilimitada | CERRADO CON ALCANCE ACOTADO | Límite global de 4 solicitudes administrativas; mutex de almacenamiento por proceso; pruebas de saturación y dos deploys concurrentes. La cancelación/desconexión robusta y exclusión multiproceso quedan en GAP-004. |
 | GAP-003 | Media | Release huérfana al fallar activación | CERRADO (prueba local) | Si falla el reemplazo del puntero, se elimina la release no publicada; prueba de fallo inducido satisfactoria. Recuperación tras caída queda en GAP-004. |
 | GAP-004 | Alta | Sin fsync, recuperación ni exclusión multiproceso | CERRADO CON ALCANCE ACOTADO | `flock` exclusivo por directorio de datos; fsync de archivos, árbol de directorios, renombres de release y puntero; recuperación al arrancar de staging/punteros temporales; puntero activo validado y fail-closed sin fallback arbitrario. CI 22/22 y validación WSL2: smoke, segunda instancia rechazada, mismo `current` tras reinicio y gateway correcto. No incluye prueba de corte eléctrico ni fallo físico del almacenamiento. |
-| GAP-005 | Alta | Sin cuotas acumuladas, retención ni GC | PENDIENTE | Límites por sitio/host, reserva de disco y GC que preserve releases en uso. |
-| GAP-006 | Alta | Cobertura de seguridad ZIP y gateway | CERRADO CON ALCANCE ACOTADO | Regresiones para ZIP malformado, traversal, symlink, archivos especiales, colisión archivo/directorio, CRC, límites, Host y gateway; CI y WSL2 validados. Estrés de archivos grandes y semántica de nombres duplicados cubiertos en GAP-012 (PR #4 validado; pendiente de merge). |
+| GAP-005 | Alta | Sin cuotas acumuladas, retención ni GC | IMPLEMENTADO / VALIDACIÓN WSL2 PENDIENTE | 512 MiB por sitio, 10 GiB global, reserva de 1 GiB, retención de hasta 5 releases; GC manual y post-deploy; preserva activa, pendiente y releases bajo lease; /usage, /gc y HTTP 507. CI 36/36; WSL2 pendiente. |
+| GAP-006 | Alta | Cobertura de seguridad ZIP y gateway | CERRADO CON ALCANCE ACOTADO | Regresiones para ZIP malformado, traversal, symlink, archivos especiales, colisión archivo/directorio, CRC, límites, Host y gateway; CI y WSL2 validados. Estrés de archivos grandes y semántica de nombres duplicados cubiertos en GAP-012 integrado en main mediante PR #4. |
 | GAP-007 | Media | Monolito sin módulos, configuración ni logs estructurados | PENDIENTE | Separar dominio, storage, API, gateway y servidor; configuración TOML; tracing sin secretos. |
 | GAP-008 | Media | Sin CI reproducible | CERRADO (GitHub Actions + WSL2) | Workflow Cargo fmt/check/test/clippy/build y smoke HTTP verde; validación manual del lote ZIP/gateway en WSL2 con 17/17 pruebas, Clippy sin warnings y smoke correcto. Reinicio y persistencia tras caída quedan en GAP-004/010. |
 | GAP-009 | Alta | Seguridad local y de red incompleta | PENDIENTE | Timeouts, comparación de token, Host/DNS rebinding, separación de orígenes/cookies, TLS, rate limits, permisos y threat model. |
 | GAP-010 | Media | Sin servicio systemd y pruebas de recuperación | PENDIENTE | Unidad con usuario dedicado, secretos fuera del repositorio, arranque/parada/reinicio y smoke con datos persistentes. |
 | GAP-011 | Media | Sin catálogo global ni metadatos | PENDIENTE | Contrato de API versionado, SQLite, migraciones y compatibilidad frontend. |
-| GAP-012 | Media | Falta prueba de carga ZIP y semántica de entradas duplicadas | VALIDADO EN PR #4; PENDIENTE DE MERGE | Regresión de extracción streaming con payload pseudoaleatorio de 3 MiB (buffer de 16 KiB); límite total agregado; rechazo previo a extracción de nombres duplicados y cabeceras local/central inconsistentes; prueba API conserva release activa y limpia staging. CI y WSL2 27/27, Clippy, build y smoke verdes. |
+| GAP-012 | Media | Falta prueba de carga ZIP y semántica de entradas duplicadas | CERRADO CON ALCANCE ACOTADO | Extracción streaming 3 MiB con buffer de 16 KiB; límite agregado; rechazo de nombres duplicados y cabeceras inconsistentes; preservación de release y limpieza de staging. PR #4 integrado; CI y WSL2 27/27, Clippy y smoke aprobados. |
 
 ## Evidencia existente
 
@@ -30,4 +30,6 @@ Estados: PENDIENTE, IMPLEMENTADO / VALIDACIÓN PENDIENTE, CERRADO (evidencia reg
 - No exponer a Internet. El gateway aloja HTML/JS no confiable; no guardar secretos en dominios de apps ni otorgar privilegios a builds.
 
 
-- GAP-012, PR #4 (`hardening/zip-streaming-duplicate-tests`): `zip 9.0.5` fijado en Cargo.lock; CI [run 47958005922](https://github.com/AdrianY1997/local-pass/actions/runs/47958005922) verde. WSL2: fmt/check, 27/27 tests, Clippy con `-D warnings` y `scripts/smoke.sh` correctos (`smoke-1796691269-8512`). Incluye extracción de 3 MiB por bloques de 16 KiB, límite agregado, nombres duplicados, cabeceras inconsistentes y rechazo API preservando release activa/limpieza de staging. PR pendiente de integrar; no cerrar en `main` hasta merge.
+- GAP-012, PR #4 (`hardening/zip-streaming-duplicate-tests`): integrado en `main` mediante squash merge `5351b8dede1841b21971217906002a23b2b4a362`; `zip 9.0.5` fijado en Cargo.lock. CI [run 47958251582](https://github.com/AdrianY1997/local-pass/actions/runs/47958251582) verde. WSL2: fmt/check, 27/27 tests, Clippy con `-D warnings` y `scripts/smoke.sh` correctos (`smoke-1796691269-8512`). GAP-012 cerrado con alcance acotado.
+
+- GAP-005, PR #5 (`hardening/storage-quotas-gc`): CI [run 47962041440](https://github.com/AdrianY1997/local-pass/actions/runs/47962041440) verde, 36/36 tests, fmt/check/Clippy/build/smoke. WSL2 y revisión del comportamiento de GC en el filesystem de desarrollo pendientes; no cerrar hasta validación manual.

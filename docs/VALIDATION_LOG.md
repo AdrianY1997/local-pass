@@ -84,3 +84,29 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - Prueba de API: un ZIP duplicado se rechaza, la release activa permanece igual y el directorio staging se limpia.
 - GitHub Actions [run 47958005922](https://github.com/AdrianY1997/local-pass/actions/runs/47958005922): formato, check, tests, Clippy, build y smoke aprobados.
 - Rama `hardening/zip-streaming-duplicate-tests`, commit `d2222b25403c4d6661c7c9491de3086c900dcbec`. PR #4 validado; pendiente de merge. GAP-012 no se considera integrado en `main` hasta fusionar el PR.
+
+
+## 2026-12-08 — GAP-005, cuotas y Garbage Collector
+
+### GitHub Actions — PR #5
+
+- Rama `hardening/storage-quotas-gc`, commit `e91437486616b1e366b35af7e9c7d50648b1e03d`.
+- Workflow [run 47962041440](https://github.com/AdrianY1997/local-pass/actions/runs/47962041440): verde.
+- `cargo fmt --all -- --check`, `cargo check --locked`, 36/36 tests, Clippy con `-D warnings`, build y smoke HTTP: correctos.
+- Smoke CI: `OK: deploy, history, rejected archive, auth, rollback`, sitio `smoke-1796692651-780`.
+
+### Cobertura añadida
+
+- Cálculo de bytes lógicos de releases sin seguir symlinks; rechazo de entradas especiales.
+- Retención de hasta cinco releases, preservando la activa aunque esté fuera de la ventana.
+- Cuota por sitio y global; GC elimina primero releases inactivas más antiguas.
+- Si el puntero `current` falta o es inválido, preserva todas las releases del sitio.
+- Lease de lectura del gateway hasta abrir el archivo y lease exclusivo de GC; prueba que un body ya abierto sigue legible después de desvincular la release.
+- `GET /usage`, `POST /gc`, preflight de espacio libre y respuesta 507 cuando no hay capacidad.
+
+### Validación pendiente del operador
+
+- Ejecutar fmt/check/test/Clippy y smoke en WSL2 con el filesystem Linux de desarrollo.
+- Probar `GET /usage` y `POST /gc` autenticados; comprobar que el uso y el espacio libre se informan.
+- Confirmar que el GC preserva el sitio activo y que la reserva de espacio libre se comporta correctamente en el disco WSL2.
+- GAP-005 no se cierra ni se fusiona hasta completar esta validación.

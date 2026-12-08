@@ -9,12 +9,14 @@ use axum::{
 };
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Cursor, Read, Write},
     path::{Component, Path as FsPath, PathBuf},
     sync::{Arc, Mutex},
+    time::SystemTime,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore};
 use tower::ServiceExt;
 use tower_http::services::ServeDir;
 use uuid::Uuid;
@@ -23,6 +25,10 @@ const MAX_UPLOAD: usize = 32 * 1024 * 1024;
 const MAX_UNPACKED: u64 = 128 * 1024 * 1024;
 const MAX_ENTRIES: usize = 5000;
 const MAX_ADMIN_IN_FLIGHT: usize = 4;
+const MAX_RETAINED_RELEASES: usize = 5;
+const MAX_SITE_STORAGE_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_HOST_STORAGE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+const MIN_FREE_DISK_BYTES: u64 = 1024 * 1024 * 1024;
 type AdminPermit = Arc<OwnedSemaphorePermit>;
 type ApiError = (StatusCode, String);
 type ApiResult = Result<Json<Value>, ApiError>;
@@ -33,6 +39,7 @@ struct AppState {
     token: Arc<str>,
     admission: Arc<Semaphore>,
     storage_lock: Arc<Mutex<()>>,
+    release_lock: Arc<RwLock<()>>,
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -189,6 +196,11 @@ fn sync_dir(path: &FsPath) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
+fn mark_release_created(path: &FsPath) -> io::Result<()> {
+    File::open(path)?.set_times(std::fs::FileTimes::new().set_modified(SystemTime::now()))?;
+    sync_dir(path)
+}
+
 fn create_dir_durable(path: &FsPath) -> io::Result<()> {
     match fs::create_dir(path) {
         Ok(()) => {
@@ -316,6 +328,366 @@ fn recover_data_dir(root: &FsPath) -> io::Result<RecoveryReport> {
 
     Ok(report)
 }
+
+#[derive(Default)]
+struct GcReport {
+    removed_releases: usize,
+    freed_bytes: u64,
+    host_usage_bytes: u64,
+    host_over_quota: bool,
+    over_quota_sites: Vec<String>,
+}
+
+struct ReleaseRecord {
+    site_name: String,
+    id: String,
+    path: PathBuf,
+    bytes: u64,
+    modified: SystemTime,
+    active: bool,
+    pending: bool,
+    protected_site: bool,
+    deleted: bool,
+}
+
+fn directory_size(root: &FsPath) -> io::Result<u64> {
+    let metadata = fs::symlink_metadata(root)?;
+    if !metadata.file_type().is_dir() {
+        return Err(invalid_data("release path is not a real directory"));
+    }
+
+    let mut pending = vec![root.to_path_buf()];
+    let mut total = 0u64;
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if metadata.file_type().is_dir() {
+                pending.push(entry.path());
+            } else if metadata.file_type().is_file() {
+                total = total
+                    .checked_add(metadata.len())
+                    .ok_or_else(|| invalid_data("release size overflow"))?;
+            } else {
+                return Err(invalid_data("unexpected special file in release"));
+            }
+        }
+    }
+    Ok(total)
+}
+
+fn scan_release_records(
+    root: &FsPath,
+    pending_release: Option<(&str, &str)>,
+) -> io::Result<Vec<ReleaseRecord>> {
+    let mut records = Vec::new();
+    for site_entry in fs::read_dir(root)? {
+        let site_entry = site_entry?;
+        if !site_entry.file_type()?.is_dir() {
+            continue;
+        }
+        let site_name = site_entry
+            .file_name()
+            .into_string()
+            .map_err(|_| invalid_data("site directory name is not UTF-8"))?;
+        if !valid_site(&site_name) {
+            continue;
+        }
+        let site_path = site_entry.path();
+        let releases_path = site_path.join("releases");
+        let releases_metadata = match fs::symlink_metadata(&releases_path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if !releases_metadata.file_type().is_dir() {
+            return Err(invalid_data("releases path is not a real directory"));
+        }
+
+        // A missing or corrupt current pointer is ambiguous. Preserve every
+        // release for that site rather than guessing which one is disposable.
+        let active = current(&site_path).ok();
+        let protect_all = active.is_none();
+
+        for release_entry in fs::read_dir(&releases_path)? {
+            let release_entry = release_entry?;
+            if !release_entry.file_type()?.is_dir() {
+                return Err(invalid_data("unexpected non-directory in releases"));
+            }
+            let id = release_entry
+                .file_name()
+                .into_string()
+                .map_err(|_| invalid_data("release id is not UTF-8"))?;
+            if !valid_release(&id) {
+                return Err(invalid_data("unexpected entry in releases directory"));
+            }
+            let path = release_entry.path();
+            let metadata = fs::symlink_metadata(&path)?;
+            let bytes = directory_size(&path)?;
+            let modified = metadata.modified()?;
+            let pending = pending_release
+                .map(|(pending_site, pending_id)| pending_site == site_name && pending_id == id)
+                .unwrap_or(false);
+            records.push(ReleaseRecord {
+                site_name: site_name.clone(),
+                id: id.clone(),
+                path,
+                bytes,
+                modified,
+                active: active.as_deref() == Some(id.as_str()),
+                pending,
+                protected_site: protect_all,
+                deleted: false,
+            });
+        }
+    }
+    Ok(records)
+}
+
+fn usage_by_site(records: &[ReleaseRecord]) -> BTreeMap<String, u64> {
+    let mut usage = BTreeMap::new();
+    for record in records.iter().filter(|record| !record.deleted) {
+        usage
+            .entry(record.site_name.clone())
+            .and_modify(|bytes: &mut u64| *bytes = bytes.saturating_add(record.bytes))
+            .or_insert(record.bytes);
+    }
+    usage
+}
+
+fn host_usage(records: &[ReleaseRecord]) -> u64 {
+    records
+        .iter()
+        .filter(|record| !record.deleted)
+        .fold(0u64, |total, record| total.saturating_add(record.bytes))
+}
+
+fn remove_release_record(
+    records: &mut [ReleaseRecord],
+    index: usize,
+    report: &mut GcReport,
+) -> io::Result<()> {
+    let path = records[index].path.clone();
+    let bytes = records[index].bytes;
+    let releases_path = path
+        .parent()
+        .ok_or_else(|| invalid_data("release has no parent directory"))?;
+    fs::remove_dir_all(&path)?;
+    sync_dir(releases_path)?;
+    records[index].deleted = true;
+    report.removed_releases += 1;
+    report.freed_bytes = report.freed_bytes.saturating_add(bytes);
+    Ok(())
+}
+
+fn collect_garbage_with_limits(
+    root: &FsPath,
+    pending_release: Option<(&str, &str)>,
+    retain_releases: usize,
+    site_quota_bytes: u64,
+    host_quota_bytes: u64,
+) -> io::Result<GcReport> {
+    let mut records = scan_release_records(root, pending_release)?;
+    let mut report = GcReport::default();
+
+    let mut by_site: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (index, record) in records.iter().enumerate() {
+        by_site
+            .entry(record.site_name.clone())
+            .or_default()
+            .push(index);
+    }
+
+    // First apply count-based retention. Always preserve the active release,
+    // the release currently being published, and every release in an
+    // ambiguous/offline site.
+    let mut retention_candidates = Vec::new();
+    for indices in by_site.values_mut() {
+        indices.sort_by(|left, right| {
+            records[*right]
+                .modified
+                .cmp(&records[*left].modified)
+                .then_with(|| records[*right].id.cmp(&records[*left].id))
+        });
+        for (position, index) in indices.iter().copied().enumerate() {
+            let record = &records[index];
+            if position >= retain_releases
+                && !record.active
+                && !record.pending
+                && !record.protected_site
+            {
+                retention_candidates.push(index);
+            }
+        }
+    }
+    for index in retention_candidates {
+        remove_release_record(&mut records, index, &mut report)?;
+    }
+
+    // Then enforce each site's byte quota by removing its oldest disposable
+    // releases. The active and pending releases are never candidates.
+    let site_usage = usage_by_site(&records);
+    for (site_name, mut used) in site_usage {
+        if used <= site_quota_bytes {
+            continue;
+        }
+        let mut candidates: Vec<usize> = records
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| {
+                record.site_name == site_name
+                    && !record.deleted
+                    && !record.active
+                    && !record.pending
+                    && !record.protected_site
+            })
+            .map(|(index, _)| index)
+            .collect();
+        candidates.sort_by(|left, right| {
+            records[*left]
+                .modified
+                .cmp(&records[*right].modified)
+                .then_with(|| records[*left].id.cmp(&records[*right].id))
+        });
+        for index in candidates {
+            if used <= site_quota_bytes {
+                break;
+            }
+            let bytes = records[index].bytes;
+            remove_release_record(&mut records, index, &mut report)?;
+            used = used.saturating_sub(bytes);
+        }
+    }
+
+    // Finally enforce the host-wide quota across all sites, oldest first.
+    let mut used = host_usage(&records);
+    if used > host_quota_bytes {
+        let mut candidates: Vec<usize> = records
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| {
+                !record.deleted && !record.active && !record.pending && !record.protected_site
+            })
+            .map(|(index, _)| index)
+            .collect();
+        candidates.sort_by(|left, right| {
+            records[*left]
+                .modified
+                .cmp(&records[*right].modified)
+                .then_with(|| records[*left].site_name.cmp(&records[*right].site_name))
+                .then_with(|| records[*left].id.cmp(&records[*right].id))
+        });
+        for index in candidates {
+            if used <= host_quota_bytes {
+                break;
+            }
+            let bytes = records[index].bytes;
+            remove_release_record(&mut records, index, &mut report)?;
+            used = used.saturating_sub(bytes);
+        }
+    }
+
+    let final_site_usage = usage_by_site(&records);
+    report.host_usage_bytes = host_usage(&records);
+    report.host_over_quota = report.host_usage_bytes > host_quota_bytes;
+    report.over_quota_sites = final_site_usage
+        .into_iter()
+        .filter(|(_, bytes)| *bytes > site_quota_bytes)
+        .map(|(site, _)| site)
+        .collect();
+    Ok(report)
+}
+
+fn collect_garbage(root: &FsPath, pending_release: Option<(&str, &str)>) -> io::Result<GcReport> {
+    collect_garbage_with_limits(
+        root,
+        pending_release,
+        MAX_RETAINED_RELEASES,
+        MAX_SITE_STORAGE_BYTES,
+        MAX_HOST_STORAGE_BYTES,
+    )
+}
+
+fn storage_usage(root: &FsPath) -> io::Result<(u64, Vec<Value>)> {
+    let records = scan_release_records(root, None)?;
+    let mut sites: BTreeMap<String, (u64, usize)> = BTreeMap::new();
+    for record in records.iter() {
+        let entry = sites.entry(record.site_name.clone()).or_insert((0, 0));
+        entry.0 = entry.0.saturating_add(record.bytes);
+        entry.1 = entry.1.saturating_add(1);
+    }
+    let host_bytes = host_usage(&records);
+    let site_values = sites
+        .into_iter()
+        .map(|(site, (used_bytes, release_count))| {
+            json!({
+                "site": site,
+                "used_bytes": used_bytes,
+                "quota_bytes": MAX_SITE_STORAGE_BYTES,
+                "release_count": release_count
+            })
+        })
+        .collect();
+    Ok((host_bytes, site_values))
+}
+
+#[cfg(unix)]
+fn available_disk_bytes(path: &FsPath) -> io::Result<u64> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+
+    let path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| invalid_data("invalid data directory path"))?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: path is a valid NUL-terminated C string and stats points to
+    // writable storage for the statvfs result.
+    let result = unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) };
+    if result != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: statvfs initialized stats after returning success.
+    let stats = unsafe { stats.assume_init() };
+    Ok(stats.f_bavail.saturating_mul(stats.f_frsize))
+}
+
+#[cfg(not(unix))]
+fn available_disk_bytes(_path: &FsPath) -> io::Result<u64> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "disk reserve checks require a Unix filesystem",
+    ))
+}
+
+fn archive_declared_size(body: &Bytes) -> Result<u64, ApiError> {
+    let mut archive =
+        zip::ZipArchive::new(Cursor::new(body.clone())).map_err(|_| bad("invalid ZIP"))?;
+    archive
+        .validate_header_consistency()
+        .map_err(|_| bad("inconsistent or duplicate ZIP entry metadata"))?;
+    if archive.len() > MAX_ENTRIES {
+        return Err(bad("too many ZIP entries"));
+    }
+    let mut total = 0u64;
+    for index in 0..archive.len() {
+        let entry = archive
+            .by_index(index)
+            .map_err(|_| bad("invalid ZIP entry"))?;
+        total = total
+            .checked_add(entry.size())
+            .ok_or_else(|| bad("unpacked ZIP size overflow"))?;
+        if total > MAX_UNPACKED {
+            return Err(bad("unpacked ZIP exceeds limit"));
+        }
+    }
+    Ok(total)
+}
+
+fn storage_full() -> ApiError {
+    (
+        StatusCode::INSUFFICIENT_STORAGE,
+        "storage quota or free-space reserve exceeded".into(),
+    )
+}
+
 fn ensure_archive_dir(path: &FsPath) -> Result<(), ApiError> {
     match fs::create_dir_all(path) {
         Ok(()) => Ok(()),
@@ -331,11 +703,11 @@ fn ensure_archive_dir(path: &FsPath) -> Result<(), ApiError> {
     }
 }
 
-fn unpack(body: Bytes, target: &FsPath) -> Result<(), ApiError> {
+fn unpack(body: Bytes, target: &FsPath) -> Result<u64, ApiError> {
     unpack_with_limit(body, target, MAX_UNPACKED)
 }
 
-fn unpack_with_limit(body: Bytes, target: &FsPath, max_unpacked: u64) -> Result<(), ApiError> {
+fn unpack_with_limit(body: Bytes, target: &FsPath, max_unpacked: u64) -> Result<u64, ApiError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(body)).map_err(|_| bad("invalid ZIP"))?;
     // This validates local/central header agreement, overlapping entries,
     // and rejects duplicate names in the central directory.
@@ -422,11 +794,56 @@ fn unpack_with_limit(body: Bytes, target: &FsPath, max_unpacked: u64) -> Result<
     if !target.join("index.html").is_file() {
         return Err(bad("index.html must be at the root of the ZIP"));
     }
-    Ok(())
+    Ok(total)
 }
 
 async fn health() -> Json<Value> {
     Json(json!({"status": "ok"}))
+}
+
+async fn usage(
+    State(state): State<AppState>,
+    Extension(permit): Extension<AdminPermit>,
+) -> ApiResult {
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let _guard = state.storage_lock.lock().map_err(internal)?;
+        let (host_used_bytes, sites) = storage_usage(&state.root).map_err(internal)?;
+        let free_bytes = available_disk_bytes(&state.root).map_err(internal)?;
+        Ok(Json(json!({
+            "host_used_bytes": host_used_bytes,
+            "host_quota_bytes": MAX_HOST_STORAGE_BYTES,
+            "free_bytes": free_bytes,
+            "reserved_free_bytes": MIN_FREE_DISK_BYTES,
+            "max_site_storage_bytes": MAX_SITE_STORAGE_BYTES,
+            "max_retained_releases": MAX_RETAINED_RELEASES,
+            "sites": sites
+        })))
+    })
+    .await
+    .map_err(internal)?
+}
+
+async fn garbage_collect(
+    State(state): State<AppState>,
+    Extension(permit): Extension<AdminPermit>,
+) -> ApiResult {
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let _storage_guard = state.storage_lock.lock().map_err(internal)?;
+        let _release_guard = state.release_lock.blocking_write();
+        let report = collect_garbage(&state.root, None).map_err(internal)?;
+        Ok(Json(json!({
+            "removed_releases": report.removed_releases,
+            "freed_bytes": report.freed_bytes,
+            "host_used_bytes": report.host_usage_bytes,
+            "host_quota_bytes": MAX_HOST_STORAGE_BYTES,
+            "host_over_quota": report.host_over_quota,
+            "over_quota_sites": report.over_quota_sites
+        })))
+    })
+    .await
+    .map_err(internal)?
 }
 
 async fn deploy(
@@ -440,6 +857,12 @@ async fn deploy(
         // Retain admission even if the HTTP client disconnects during blocking work.
         let _permit = permit;
         let _guard = state.storage_lock.lock().map_err(internal)?;
+        let declared_size = archive_declared_size(&body)?;
+        let free_before = available_disk_bytes(&state.root).map_err(internal)?;
+        if free_before.saturating_sub(MIN_FREE_DISK_BYTES) < declared_size {
+            return Err(storage_full());
+        }
+
         let id = Uuid::new_v4().to_string();
         create_dir_durable(&path).map_err(internal)?;
         let releases = path.join("releases");
@@ -448,13 +871,34 @@ async fn deploy(
         fs::create_dir(&staging).map_err(internal)?;
         sync_dir(&path).map_err(internal)?;
         let result = (|| {
-            unpack(body, &staging)?;
+            let unpacked = unpack(body, &staging)?;
             sync_tree_dirs(&staging).map_err(internal)?;
+            // Retention order is based on release directory mtime, so stamp it
+            // at completion rather than inheriting the ZIP's entry order.
+            mark_release_created(&staging).map_err(internal)?;
             let release = releases.join(&id);
             fs::rename(&staging, &release).map_err(internal)?;
-            // Persist both sides of the rename before publishing the pointer.
+            // Persist both sides of the rename before quota collection/publication.
             sync_dir(&path).map_err(internal)?;
             sync_dir(&releases).map_err(internal)?;
+
+            // Gateway requests hold a read lease until ServeDir has opened the
+            // requested file. GC and pointer changes take the exclusive lease.
+            let _release_guard = state.release_lock.blocking_write();
+            let gc = collect_garbage(&state.root, Some((site.as_str(), id.as_str())))
+                .map_err(internal)?;
+            if gc.host_over_quota || gc.over_quota_sites.iter().any(|name| name == &site) {
+                fs::remove_dir_all(&release).map_err(internal)?;
+                sync_dir(&releases).map_err(internal)?;
+                return Err(storage_full());
+            }
+            let free_after_extract = available_disk_bytes(&state.root).map_err(internal)?;
+            if free_after_extract < MIN_FREE_DISK_BYTES {
+                fs::remove_dir_all(&release).map_err(internal)?;
+                sync_dir(&releases).map_err(internal)?;
+                return Err(storage_full());
+            }
+
             if let Err(err) = activate(&path, &id) {
                 if !err.pointer_updated {
                     if let Err(cleanup) = fs::remove_dir_all(&release) {
@@ -467,7 +911,29 @@ async fn deploy(
                 }
                 return Err(internal(err.source));
             }
-            Ok(Json(json!({"site": site, "release": id, "url": format!("http://{site}.localhost:8081/")})))
+
+            let mut removed_releases = gc.removed_releases;
+            let mut freed_bytes = gc.freed_bytes;
+            match collect_garbage(&state.root, None) {
+                Ok(final_gc) => {
+                    removed_releases += final_gc.removed_releases;
+                    freed_bytes = freed_bytes.saturating_add(final_gc.freed_bytes);
+                }
+                Err(error) => {
+                    // Publication succeeded. Keep the deployment successful and
+                    // report the cleanup failure in the server log for retry.
+                    eprintln!("post-deploy garbage collection failed: {error}");
+                }
+            }
+
+            Ok(Json(json!({
+                "site": site,
+                "release": id,
+                "url": format!("http://{site}.localhost:8081/"),
+                "unpacked_bytes": unpacked,
+                "gc_removed_releases": removed_releases,
+                "gc_freed_bytes": freed_bytes
+            })))
         })();
         if result.is_err() && staging.exists() {
             if let Err(cleanup) = fs::remove_dir_all(&staging) {
@@ -477,7 +943,9 @@ async fn deploy(
             }
         }
         result
-    }).await.map_err(internal)?
+    })
+    .await
+    .map_err(internal)?
 }
 
 async fn history(
@@ -528,6 +996,7 @@ async fn rollback(
         if !release_is_complete(&path, &id) {
             return Err(missing());
         }
+        let _release_guard = state.release_lock.blocking_write();
         activate(&path, &id).map_err(|err| internal(err.source))?;
         Ok(Json(json!({"site": site, "current": id})))
     })
@@ -561,14 +1030,12 @@ async fn serve_site(State(state): State<AppState>, request: Request) -> Response
         return (StatusCode::NOT_FOUND, "use http://<site>.localhost:8081/").into_response();
     };
     let path = state.root.join(site);
-    let id = match tokio::task::spawn_blocking({
-        let path = path.clone();
-        move || current(&path)
-    })
-    .await
-    {
-        Ok(Ok(id)) => id,
-        _ => return StatusCode::NOT_FOUND.into_response(),
+    // Hold a read lease until ServeDir has opened the requested file. A GC
+    // writer cannot unlink this release in the current-read/open-file window.
+    let _release_guard = state.release_lock.read().await;
+    let id = match current(&path) {
+        Ok(id) => id,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
     };
     let service = ServeDir::new(path.join("releases").join(id));
     match service.oneshot(request).await {
@@ -592,6 +1059,8 @@ fn api_router(state: AppState) -> Router {
     Router::new()
         .route("/sites/{site}/deployments", post(deploy).get(history))
         .route("/sites/{site}/rollback/{id}", post(rollback))
+        .route("/usage", get(usage))
+        .route("/gc", post(garbage_collect))
         .route_layer(middleware::from_fn_with_state(state.clone(), admin_guard))
         .route("/health", get(health))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD))
@@ -631,6 +1100,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         token: Arc::from(token),
         admission: Arc::new(Semaphore::new(MAX_ADMIN_IN_FLIGHT)),
         storage_lock: Arc::new(Mutex::new(())),
+        release_lock: Arc::new(RwLock::new(())),
     };
     let api = api_router(state.clone());
     let gateway = gateway_router(state);
@@ -684,6 +1154,7 @@ mod tests {
             token: Arc::from(TOKEN),
             admission: Arc::new(Semaphore::new(MAX_ADMIN_IN_FLIGHT)),
             storage_lock: Arc::new(Mutex::new(())),
+            release_lock: Arc::new(RwLock::new(())),
         }
     }
 
@@ -800,6 +1271,25 @@ mod tests {
         let target = dir.0.join("extract");
         fs::create_dir(&target).unwrap();
         target
+    }
+
+    fn create_test_release(site: &FsPath, content: &str, modified_secs: u64) -> String {
+        let id = Uuid::new_v4().to_string();
+        let release = site.join("releases").join(&id);
+        fs::create_dir_all(&release).unwrap();
+        fs::write(release.join("index.html"), content).unwrap();
+        File::open(&release)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified_secs),
+            ))
+            .unwrap();
+        id
+    }
+
+    fn set_test_current(site: &FsPath, id: &str) {
+        fs::create_dir_all(site).unwrap();
+        fs::write(site.join("current"), id).unwrap();
     }
 
     fn prepare_gateway_site(dir: &TestDir) {
@@ -1235,6 +1725,227 @@ mod tests {
             .file_name()
             .to_string_lossy()
             .starts_with(".staging-")));
+    }
+
+    #[test]
+    fn directory_size_counts_files_and_rejects_symlinks() {
+        let dir = TestDir::new();
+        let release = dir.0.join("release");
+        fs::create_dir_all(release.join("assets")).unwrap();
+        fs::write(release.join("index.html"), "home").unwrap();
+        fs::write(release.join("assets/app.js"), "12345").unwrap();
+        assert_eq!(directory_size(&release).unwrap(), 9);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(dir.0.join("outside"), release.join("assets/link")).unwrap();
+            assert_eq!(
+                directory_size(&release).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+
+    #[test]
+    fn garbage_collection_retains_five_newest_releases_and_current() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let mut releases = Vec::new();
+        for second in 1..=6 {
+            releases.push(create_test_release(&site, "data", second));
+        }
+        set_test_current(&site, releases.last().unwrap());
+
+        let report = collect_garbage_with_limits(&dir.0, None, 5, u64::MAX, u64::MAX).unwrap();
+
+        assert_eq!(report.removed_releases, 1);
+        assert!(!site.join("releases").join(&releases[0]).exists());
+        assert!(site
+            .join("releases")
+            .join(releases.last().unwrap())
+            .exists());
+        assert_eq!(fs::read_dir(site.join("releases")).unwrap().count(), 5);
+        assert_eq!(current(&site).unwrap(), *releases.last().unwrap());
+    }
+
+    #[test]
+    fn garbage_collection_preserves_active_release_outside_retention_window() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let mut releases = Vec::new();
+        for second in 1..=6 {
+            releases.push(create_test_release(&site, "data", second));
+        }
+        set_test_current(&site, &releases[0]);
+
+        let report = collect_garbage_with_limits(&dir.0, None, 5, u64::MAX, u64::MAX).unwrap();
+
+        assert_eq!(report.removed_releases, 0);
+        assert!(site.join("releases").join(&releases[0]).exists());
+        assert_eq!(fs::read_dir(site.join("releases")).unwrap().count(), 6);
+    }
+
+    #[test]
+    fn garbage_collection_enforces_site_quota_without_removing_current() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let first = create_test_release(&site, "1234", 1);
+        let second = create_test_release(&site, "5678", 2);
+        let active = create_test_release(&site, "abcd", 3);
+        set_test_current(&site, &active);
+
+        let report = collect_garbage_with_limits(&dir.0, None, 5, 8, 100).unwrap();
+
+        assert_eq!(report.removed_releases, 1);
+        assert!(!site.join("releases").join(first).exists());
+        assert!(site.join("releases").join(second).exists());
+        assert!(site.join("releases").join(&active).exists());
+        assert!(!report.over_quota_sites.iter().any(|name| name == "demo"));
+        assert_eq!(current(&site).unwrap(), active);
+    }
+
+    #[test]
+    fn garbage_collection_enforces_host_quota_across_sites() {
+        let dir = TestDir::new();
+        let site_a = dir.0.join("alpha");
+        let site_b = dir.0.join("bravo");
+        let old_a = create_test_release(&site_a, "1111", 1);
+        let active_a = create_test_release(&site_a, "2222", 2);
+        let old_b = create_test_release(&site_b, "3333", 3);
+        let active_b = create_test_release(&site_b, "4444", 4);
+        set_test_current(&site_a, &active_a);
+        set_test_current(&site_b, &active_b);
+
+        let report = collect_garbage_with_limits(&dir.0, None, 5, 100, 12).unwrap();
+
+        assert_eq!(report.removed_releases, 1);
+        assert_eq!(report.host_usage_bytes, 12);
+        assert!(!report.host_over_quota);
+        assert!(!site_a.join("releases").join(old_a).exists());
+        assert!(site_a.join("releases").join(&active_a).exists());
+        assert!(site_b.join("releases").join(old_b).exists());
+        assert!(site_b.join("releases").join(&active_b).exists());
+    }
+
+    #[test]
+    fn garbage_collection_preserves_all_releases_when_current_is_invalid() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let first = create_test_release(&site, "first", 1);
+        let second = create_test_release(&site, "second", 2);
+        fs::write(site.join("current"), "not-a-release-id").unwrap();
+
+        let report = collect_garbage_with_limits(&dir.0, None, 1, 1, 1).unwrap();
+
+        assert_eq!(report.removed_releases, 0);
+        assert!(report.host_over_quota);
+        assert!(report.over_quota_sites.iter().any(|name| name == "demo"));
+        assert!(site.join("releases").join(first).exists());
+        assert!(site.join("releases").join(second).exists());
+    }
+
+    #[tokio::test]
+    async fn garbage_collection_keeps_an_already_open_gateway_file_readable() {
+        let dir = TestDir::new();
+        let state = test_state(&dir);
+        let site = dir.0.join("demo");
+        let old = create_test_release(&site, "old-response-body", 1);
+        set_test_current(&site, &old);
+
+        let response = gateway_router(state.clone())
+            .oneshot(gateway_request("demo.localhost:8081"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let mut newer = Vec::new();
+        for second in 2..=6 {
+            newer.push(create_test_release(&site, "new-response-body", second));
+        }
+        set_test_current(&site, newer.last().unwrap());
+
+        let root = state.root.clone();
+        let release_lock = state.release_lock.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = release_lock.blocking_write();
+            collect_garbage(&root, None).unwrap()
+        })
+        .await
+        .unwrap();
+
+        assert!(!site.join("releases").join(&old).exists());
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"old-response-body");
+    }
+
+    #[tokio::test]
+    async fn garbage_collection_waits_for_gateway_release_lease() {
+        let lock = Arc::new(RwLock::new(()));
+        let lease = lock.read().await;
+        let writer_lock = lock.clone();
+        let mut writer = tokio::spawn(async move {
+            let _guard = writer_lock.write().await;
+        });
+
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(25), &mut writer)
+                .await
+                .is_err(),
+            "GC writer must wait while a gateway request holds its read lease"
+        );
+        drop(lease);
+        tokio::time::timeout(std::time::Duration::from_secs(1), writer)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn usage_and_gc_endpoints_require_authentication() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let active = create_test_release(&site, "active", 1);
+        set_test_current(&site, &active);
+        let api = api_router(test_state(&dir));
+
+        let unauthorized = api
+            .clone()
+            .oneshot(request(Method::GET, "/usage", Body::empty(), false))
+            .await
+            .unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+        let usage_response = api
+            .clone()
+            .oneshot(request(Method::GET, "/usage", Body::empty(), true))
+            .await
+            .unwrap();
+        assert_eq!(usage_response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(usage_response.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["host_used_bytes"], 6);
+        assert_eq!(payload["host_quota_bytes"], MAX_HOST_STORAGE_BYTES);
+        assert!(payload["free_bytes"].as_u64().unwrap() > 0);
+        assert_eq!(payload["reserved_free_bytes"], MIN_FREE_DISK_BYTES);
+        assert_eq!(payload["sites"][0]["site"], "demo");
+
+        let unauthorized_gc = api
+            .clone()
+            .oneshot(request(Method::POST, "/gc", Body::empty(), false))
+            .await
+            .unwrap();
+        assert_eq!(unauthorized_gc.status(), StatusCode::UNAUTHORIZED);
+
+        let gc_response = api
+            .oneshot(request(Method::POST, "/gc", Body::empty(), true))
+            .await
+            .unwrap();
+        assert_eq!(gc_response.status(), StatusCode::OK);
     }
 
     #[tokio::test]
