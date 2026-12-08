@@ -641,7 +641,7 @@ fn available_disk_bytes(path: &FsPath) -> io::Result<u64> {
     }
     // SAFETY: statvfs initialized stats after returning success.
     let stats = unsafe { stats.assume_init() };
-    Ok((stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64))
+    Ok(stats.f_bavail.saturating_mul(stats.f_frsize))
 }
 
 #[cfg(not(unix))]
