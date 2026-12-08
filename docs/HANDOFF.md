@@ -25,24 +25,43 @@ Repositorio: AdrianY1997/local-pass, rama main. Nombre del producto provisional:
 
 ## Validar en WSL2
 
-Detener el cargo run anterior con Ctrl+C antes de probar una nueva versión. En el repositorio:
+Para validar GAP-007 antes de fusionar PR #8, detener cualquier instancia que ocupe los puertos 8080/8081. En WSL2:
 
 ```bash
-git pull --ff-only origin main
-cargo fmt --all
+cd ~/projects/local-paas
+git fetch origin
+git switch refactor/gap-007-modules-config-tracing
+git pull --ff-only origin refactor/gap-007-modules-config-tracing
+cargo fmt --all -- --check
 cargo check --locked
 cargo test --locked
-cargo clippy --locked --all-targets --all-features
-export PAAS_TOKEN="$(cat /opt/local-paas/secrets/api-token)"
-export PAAS_DATA_DIR=/opt/local-paas/deployments
-cargo run --locked
+cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo build --locked
 ```
 
-Otra terminal: exportar el mismo token, ejecutar `bash scripts/smoke.sh`. Después detener el servidor con Ctrl+C, volver a arrancarlo con el mismo `PAAS_DATA_DIR`, y comprobar que el sitio de prueba sigue sirviendo y que GET history conserva el current. Reportar resultados sin tokens. Cargo fmt puede generar un diff; revisarlo antes de commit.
+Para el smoke manual sin tocar los datos persistentes del servicio, exportar un token temporal y un directorio temporal:
+
+```bash
+export PAAS_TOKEN="$(openssl rand -hex 32)"
+export PAAS_DATA_DIR="$(mktemp -d)"
+printf 'export PAAS_TOKEN=%q\nexport PAAS_DATA_DIR=%q\n' "$PAAS_TOKEN" "$PAAS_DATA_DIR" > /tmp/local-paas-gap007.env
+./target/debug/local-paas
+```
+
+En otra terminal del mismo WSL2:
+
+```bash
+source /tmp/local-paas-gap007.env
+cd ~/projects/local-paas
+bash scripts/smoke.sh
+bash scripts/security-smoke.sh
+```
+
+Detener el binario con SIGTERM/Ctrl+C y revisar que aparezcan eventos JSON `process.started`, `storage.recovery.completed`, `server.listeners.bound`, `deployment.completed` y `process.stopped`. Al terminar, eliminar el directorio temporal y `/tmp/local-paas-gap007.env`. No copiar tokens a logs ni compartirlos. No instalar aún esta rama sobre systemd hasta completar el smoke manual.
 
 ## Próximo lote
 
-1. GAP-007: modularización/configuración/tracing.
+1. Completar validación manual WSL2 de GAP-007 y revisar los eventos JSON.
 2. GAP-011: catálogo SQLite, migraciones y contrato frontend.
 3. Más adelante: TLS, dominios e ingress; antes de ello, completar pruebas manuales de slow-upload y timeouts TCP/header.
 
