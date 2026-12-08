@@ -23,7 +23,7 @@ Objetivo: PaaS propia, con núcleo en Rust, primero en WSL2 y después Linux ded
 ## Pendientes inmediatos
 
 - Validado en WSL2 y GitHub Actions: 17/17 pruebas, formato, check, Clippy, smoke de despliegue/historial/rechazo/auth/rollback y Host del gateway. Evidencia en `docs/VALIDATION_LOG.md`.
-- GAP-004 implementado en rama `hardening/crash-recovery-durability`; CI verde con 22/22 tests; validar manualmente en WSL2 antes de integrar: fsync ordenado, lock de proceso y recuperación fail-closed al arrancar.
+- GAP-004 cerrado con alcance acotado e integrado en `main`: CI 22/22; WSL2 confirmó `flock`, reinicio conservando `current` y gateway. No hay prueba de corte eléctrico.
 - GAP-012: estrés de ZIP grandes y comportamiento de entradas duplicadas.
 - Después: cuotas/retención/GC (GAP-005), modularización y tracing (GAP-007), servicio systemd (GAP-010), catálogo/SQLite (GAP-011).
 - No publicar este prototipo en Internet.
