@@ -8,6 +8,7 @@ Estado: GAP-010 y la integración systemd de GAP-007 validados en WSL2. La prueb
 - Unidad `local-paas.service`, habilitada al arranque.
 - Usuario y grupo de sistema `local-paas`, sin shell interactivo.
 - Datos persistentes en `/var/lib/local-paas/deployments`.
+- Catálogo SQLite en `/var/lib/local-paas/deployments/catalog.sqlite3`; el servicio crea y actualiza la base con permisos privados. Las migraciones están embebidas en el binario.
 - Token de administrador en `/etc/local-paas/api-token`, propiedad root y modo 0600.
 - systemd entrega el token al proceso mediante `LoadCredential=`; el secreto no se escribe en el archivo de unidad ni en variables de entorno persistentes.
 - API y gateway continúan enlazados exclusivamente a loopback: puertos 8080 y 8081.
