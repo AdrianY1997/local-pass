@@ -90,8 +90,8 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 
 ### GitHub Actions — PR #5
 
-- Rama `hardening/storage-quotas-gc`, commit `ad4de4366b9198b9457f12268dcc6294e6c9be09`.
-- Workflow [run 47961226427](https://github.com/AdrianY1997/local-pass/actions/runs/47961226427): verde.
+- Rama `hardening/storage-quotas-gc`, commit `e91437486616b1e366b35af7e9c7d50648b1e03d`.
+- Workflow [run 47962041440](https://github.com/AdrianY1997/local-pass/actions/runs/47962041440): verde.
 - `cargo fmt --all -- --check`, `cargo check --locked`, 36/36 tests, Clippy con `-D warnings`, build y smoke HTTP: correctos.
 - Smoke CI: `OK: deploy, history, rejected archive, auth, rollback`, sitio `smoke-1796692651-780`.
 
