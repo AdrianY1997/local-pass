@@ -510,7 +510,7 @@ async fn rollback(
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let _guard = state.storage_lock.lock().map_err(internal)?;
-        if !path.join("releases").join(&id).join("index.html").is_file() {
+        if !release_is_complete(&path, &id) {
             return Err(missing());
         }
         activate(&path, &id).map_err(|err| internal(err.source))?;
@@ -802,6 +802,9 @@ mod tests {
         fs::write(staging.join("partial"), "incomplete").unwrap();
         let pointer_temp = site.join(format!(".current-{}", Uuid::new_v4()));
         fs::write(&pointer_temp, Uuid::new_v4().to_string()).unwrap();
+        let orphan = releases.join(Uuid::new_v4().to_string());
+        fs::create_dir(&orphan).unwrap();
+        fs::write(orphan.join("index.html"), "uncommitted").unwrap();
 
         let report = recover_data_dir(&dir.0).unwrap();
         assert_eq!(report.removed_staging, 1);
@@ -809,6 +812,7 @@ mod tests {
         assert_eq!(report.invalid_sites, 0);
         assert!(!staging.exists());
         assert!(!pointer_temp.exists());
+        assert!(orphan.join("index.html").exists());
         assert_eq!(current(&site).unwrap(), active);
     }
 
