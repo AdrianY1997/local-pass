@@ -35,7 +35,7 @@ jobs:
           sudo apt-get install -y curl jq zip
 
       - name: Validate systemd shell scripts
-        run: bash -n scripts/install-systemd.sh scripts/systemd-smoke.sh
+        run: bash -n scripts/install-systemd.sh scripts/systemd-smoke.sh scripts/security-smoke.sh
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -93,6 +93,7 @@ jobs:
           fi
 
           bash scripts/smoke.sh
+          bash scripts/security-smoke.sh
 
       - name: Print server log on failure
         if: failure()
