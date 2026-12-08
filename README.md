@@ -10,8 +10,9 @@ Diseñado para Linux/WSL2 y pruebas locales de un solo administrador.
 - Selección de sitio por `Host: <site>.localhost:8081`.
 - Activación por reemplazo atómico del puntero `current` en el sistema de archivos Linux.
 - Token de administrador, límites de ZIP (32 MiB comprimidos, 128 MiB expandidos, 5000 entradas), extracción por streaming, validación de rutas y rechazo de enlaces simbólicos/archivos especiales.
-- **Base v0.1 y endurecimiento ZIP/gateway validados en Ubuntu/WSL2 (7 dic 2026):** 17/17 pruebas, fmt, check, Clippy con `-D warnings`, smoke deploy/history/rejected archive/auth/rollback y rechazo de Host con puerto incorrecto. Consultar `docs/VALIDATION_LOG.md` y `docs/GAPS.md`.
-- **No apto para Internet:** HTTP sin TLS, sin cuotas acumuladas, backups, autenticación multiusuario, rate limits ni endurecimiento de producción. No ejecuta builds ni código de los ZIP. No hay Docker, GitHub, SSR ni dashboard todavía. No soporta fallback SPA, URLs de versiones públicas ni deploy previews aún.
+- **Endurecimiento ZIP y durabilidad integrados:** ZIP 9.0.5, rechazo de entradas duplicadas, recuperación fail-closed, lock multiproceso y fsync. PR #4 validado en WSL2 (27/27) y CI.
+- **GAP-005 en PR #5:** cuotas de 512 MiB/sitio y 10 GiB/host, reserva de 1 GiB, retención de hasta cinco releases, GC manual/automático y endpoints de uso. CI 36/36 verde; WSL2 pendiente.
+- **No apto para Internet:** HTTP sin TLS, sin autenticación multiusuario, rate limits, backups ni endurecimiento de producción. Los límites de almacenamiento son defaults fijos del prototipo. No ejecuta builds ni código de los ZIP. No hay Docker, GitHub, SSR ni dashboard todavía. No soporta fallback SPA, URLs de versiones públicas ni deploy previews aún.
 
 ## WSL2 (Ubuntu)
 
@@ -63,6 +64,8 @@ Y desde PowerShell, prueba `curl.exe --resolve demo.localhost:8081:127.0.0.1 htt
 | POST | `/sites/{site}/deployments` | Bearer token; body ZIP |
 | GET | `/sites/{site}/deployments` | Bearer token |
 | POST | `/sites/{site}/rollback/{release}` | Bearer token |
+| GET | `/usage` | Bearer token; uso global y por sitio |
+| POST | `/gc` | Bearer token; ejecuta recolección manual |
 
 Los nombres de sitio usan letras minúsculas ASCII, dígitos y guiones. Las versiones son UUID.
 
@@ -74,7 +77,7 @@ data/<site>/current
  data/<site>/releases/<uuid>/...
 ```
 
-La activación cambia el puntero de forma atómica por petición, no por sesión de navegador. La implementación integrada en `main` aplica fsync ordenado, lock exclusivo del directorio de datos y recuperación fail-closed de staging/punteros temporales. CI (22/22) y validación manual WSL2 de exclusión multiproceso y reinicio normal aprobadas. Ningún test unitario sustituye una prueba real de corte eléctrico. No se borran versiones; monitoriza el espacio usado. El historial devuelve UUID ordenados lexicográficamente, no por fecha. El endurecimiento serializa operaciones administrativas de almacenamiento dentro de un único proceso, limita a cuatro las solicitudes administrativas admitidas simultáneamente (503 si se satura) y autentica antes de extraer el cuerpo. Aún gana la última activación efectiva; no hay garantía de orden de llegada ni protección multiproceso. El gateway sigue sirviendo versiones inmutables. Para conservar el estado, copia `data/` con el servicio detenido. `.paas-token` es un secreto, no lo publiques en Git.
+La activación cambia el puntero de forma atómica por petición, no por sesión de navegador. La implementación integrada en `main` aplica fsync ordenado, lock exclusivo del directorio de datos y recuperación fail-closed de staging/punteros temporales. GAP-005 añade cuotas y GC: 512 MiB por sitio, 10 GiB global, reserva de 1 GiB libre y retención de hasta cinco releases. GC preserva activa, pendiente y archivos abiertos por el gateway; los punteros ausentes o inválidos hacen que GC preserve todas las releases del sitio. El historial devuelve UUID ordenados lexicográficamente, no por fecha. El endurecimiento serializa operaciones administrativas de almacenamiento dentro de un único proceso, limita a cuatro las solicitudes administrativas admitidas simultáneamente (503 si se satura) y autentica antes de extraer el cuerpo. Aún gana la última activación efectiva; no hay garantía de orden de llegada. El gateway sirve releases inmutables. El GC toma un lease exclusivo coordinado con los leases de lectura del gateway. Para conservar el estado, copia `data/` con el servicio detenido. `.paas-token` es un secreto, no lo publiques en Git.
 
 ## Próximo paso
 
