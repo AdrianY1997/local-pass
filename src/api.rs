@@ -256,7 +256,7 @@ async fn rollback(
     .map_err(internal)?
 }
 
-fn api_router(state: AppState) -> Router {
+pub(super) fn api_router(state: AppState) -> Router {
     Router::new()
         .route("/sites/{site}/deployments", post(deploy).get(history))
         .route("/sites/{site}/rollback/{id}", post(rollback))
