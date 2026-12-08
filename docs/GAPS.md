@@ -25,7 +25,7 @@ Estados: PENDIENTE, IMPLEMENTADO / VALIDACIÓN PENDIENTE, CERRADO (evidencia reg
 - v0.1: cargo check, cargo test (2/2), smoke deploy/history/rejected archive/auth/rollback reportados OK por el operador.
 - Primer lote validado por el operador en Ubuntu-PaaS: cargo check --locked OK, cargo test --locked 7/7, Clippy OK y smoke HTTP OK; también se verificó reinicio del proceso conservando los datos.
 - Endurecimiento ZIP/gateway, PR #2: integrado en `main`; GitHub Actions verde y operador confirmó en WSL2 17/17 pruebas, Clippy con `-D warnings`, smoke y Host incorrecto rechazado. GAP-012 sigue pendiente.
-- GAP-004: implementación en rama `hardening/crash-recovery-durability`; aún no validada por CI ni por el operador en WSL2.
+- GAP-004: implementación en rama `hardening/crash-recovery-durability`; GitHub Actions verde con 22/22 tests, fmt/check/Clippy/build/smoke. Validación manual en WSL2, bloqueo entre procesos y reinicio persistente pendientes.
 - El límite de cuatro es provisional y limita solicitudes administrativas, no conexiones TCP, tiempo de petición ni almacenamiento total. Una única instancia debe poseer el directorio de datos.
 - No exponer a Internet. El gateway aloja HTML/JS no confiable; no guardar secretos en dominios de apps ni otorgar privilegios a builds.
 
