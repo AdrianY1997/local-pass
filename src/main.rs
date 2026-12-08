@@ -197,9 +197,7 @@ fn sync_dir(path: &FsPath) -> io::Result<()> {
 }
 
 fn mark_release_created(path: &FsPath) -> io::Result<()> {
-    File::open(path)?.set_times(
-        std::fs::FileTimes::new().set_modified(SystemTime::now()),
-    )?;
+    File::open(path)?.set_times(std::fs::FileTimes::new().set_modified(SystemTime::now()))?;
     sync_dir(path)
 }
 
