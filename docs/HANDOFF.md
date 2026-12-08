@@ -19,8 +19,8 @@ Repositorio: AdrianY1997/local-pass, rama main. Nombre del producto provisional:
 - PR #5 (`hardening/storage-quotas-gc`) fusionado mediante squash `bd8965ce8385155f47dd088f05ea3e5af5d11cb4`; GAP-005 cerrado con alcance acotado. CI 36/36 y WSL2 36/36, fmt/check/Clippy, `/usage`, `/gc` y smoke aprobados.
 - Valores iniciales: 512 MiB por sitio, 10 GiB global, 1 GiB de espacio libre reservado y hasta 5 releases retenidas por sitio. Son constantes del prototipo, no configuración de producción.
 - PR #6 (GAP-010 systemd) integrado mediante squash `26dc31d370d6d189ce99f54a9474dedbc1bd0c7a`; CI y smoke WSL2 completo aprobados: usuario dedicado, restart, stop/start y persistencia.
-- PR #7 (GAP-009) abierto en `hardening/network-security`: Host/Origin, Bearer comparison, rate limit, timeouts de upload/gateway y threat model; validación CI/WSL2 pendiente.
-- Siguientes: terminar GAP-009, luego GAP-007 (modularización/configuración/tracing) y GAP-011 (catálogo/SQLite).
+- PR #7 (GAP-009) validado en CI (39/39) y WSL2: Host/Origin/Bearer smoke, deploy/history/rejected archive/rollback/gateway y systemd dedicado con restart/stop/start/persistencia. Cierre acotado: no se probó manualmente slow-upload ni timeout TCP/header; TLS queda diferido hasta ingress.
+- Siguientes: GAP-007 (modularización/configuración/tracing) y GAP-011 (catálogo/SQLite).
 
 ## Validar en WSL2
 
@@ -41,9 +41,9 @@ Otra terminal: exportar el mismo token, ejecutar `bash scripts/smoke.sh`. Despu�
 
 ## Próximo lote
 
-1. GAP-009: validar en WSL2 la defensa Host/Origin, token, rate limit, timeout de body, gateway y actualizar threat model. TLS queda diferido hasta fase de dominios/ingress.
-2. GAP-007: modularización/configuración/tracing.
-3. GAP-011: catálogo SQLite, migraciones y contrato frontend.
+1. GAP-007: modularización/configuración/tracing.
+2. GAP-011: catálogo SQLite, migraciones y contrato frontend.
+3. Más adelante: TLS, dominios e ingress; antes de ello, completar pruebas manuales de slow-upload y timeouts TCP/header.
 
 Consultar ROADMAP.md y GAPS.md antes de modificar el alcance.
 
