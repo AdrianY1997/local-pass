@@ -133,6 +133,17 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - `bash -n` de ambos scripts, `systemd-analyze verify`, fmt, check, 36/36 tests, Clippy, build y smoke HTTP aprobados.
 - Validación manual de instalación, identidad del servicio, credencial systemd y persistencia en WSL2 pendiente.
 
+## GAP-011 — reconciliación de sitios legacy sobre copia aislada
+
+- El operador creó una copia consistente de `/var/lib/local-paas/deployments` en `/var/tmp/local-paas-gap011-legacy.tWzA1C` deteniendo systemd durante `cp -a`; `diff -qr` entre origen y copia no mostró diferencias. Servicio restaurado a `active`.
+- Inspección previa: 6 sitios elegibles, 12 releases completas (2 por sitio) y 6 punteros `current` válidos.
+- Arranque de `target/release/local-paas` con `PAAS_DATA_DIR` apuntando exclusivamente a la copia: log `catalog.reconciliation.completed`, `imported_sites: 6`.
+- API autenticada `GET /api/v1/projects?limit=100`: devolvió los seis slugs esperados, todos `active`, cada uno con `release_count: 2`; los `current_release` coincidieron con los punteros inspeccionados. La paginación devolvió `next_cursor: null`.
+- Manifiesto SHA-256 antes/después de los archivos `*/current` y `*/releases/*`: `diff -u` sin diferencias. La reconciliación no alteró releases ni punteros.
+- SQLite creada en la copia: modo `0600`, propietario `paas:paas`.
+- Tras el smoke de reconciliación, `systemctl is-active` mostró `inactive`; el operador inició manualmente el servicio y confirmó `active (running)`, PID 4585, ejecutable `/usr/local/bin/local-paas`. El servicio estable está restaurado.
+- Alcance: validación de importación legacy en copia aprobada. Todavía no se ha instalado GAP-011 en systemd ni se ha validado persistencia de la base SQLite durante restart/stop/start del servicio. La copia se conserva como evidencia/backup; no borrar.
+
 ## GAP-011 — CI y smoke HTTP/seguridad WSL2 aprobados
 
 ### GitHub Actions — PR Draft #9
