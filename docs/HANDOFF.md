@@ -14,8 +14,8 @@ Repositorio: AdrianY1997/local-pass, rama main. Nombre del producto provisional:
 ## Estado actual
 
 - PR #2 (`hardening/zip-gateway-validation`) fusionado en `main` mediante squash, commit `fca0b8a`. Endurecimiento ZIP/gateway validado por GitHub Actions y el operador en WSL2: 17/17 tests, fmt, check, Clippy con `-D warnings`, smoke y rechazo de Host con puerto inesperado.
-- GAP-004 en desarrollo en `hardening/crash-recovery-durability`: `flock` por directorio de datos, fsync ordenado, validación del puntero activo y limpieza fail-closed de staging/punteros temporales. Añade `libc` como dependencia directa ya presente en el lockfile.
-- No se ha fusionado GAP-004; CI/WSL2 pendientes. GAP-012 (ZIP grandes y nombres duplicados), GAP-010 (systemd) y el resto de brechas siguen abiertos.
+- GAP-004 en desarrollo en `hardening/crash-recovery-durability`: `flock` por directorio de datos, fsync ordenado, validación del puntero activo y limpieza fail-closed de staging/punteros temporales. Añade `libc` como dependencia directa ya presente en el lockfile. GitHub Actions verde (22/22 tests, fmt/check/Clippy/build/smoke); PR #3 sigue en borrador hasta validar WSL2.
+- No se ha fusionado GAP-004; WSL2 pendiente. GAP-012 (ZIP grandes y nombres duplicados), GAP-010 (systemd) y el resto de brechas siguen abiertos.
 
 ## Validar en WSL2
 
