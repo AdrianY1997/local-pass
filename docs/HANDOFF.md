@@ -13,7 +13,9 @@ Repositorio: AdrianY1997/local-pass, rama main. Nombre del producto provisional:
 
 ## Estado actual
 
-Primer lote aborda GAP-001 a GAP-003: middleware de auth/admisión, mutex de storage en proceso, cleanup de release no activada. El operador confirmó 7/7 tests y check/clippy/fmt. Añade cabecera nosniff. Workflow CI en `.github/workflows/ci.yml`; esperar su primera ejecución. No se han añadido dependencias ni modificado Cargo.lock, puertos, rutas ni JSON.
+- PR #2 (`hardening/zip-gateway-validation`) fusionado en `main` mediante squash, commit `fca0b8a`. Endurecimiento ZIP/gateway validado por GitHub Actions y el operador en WSL2: 17/17 tests, fmt, check, Clippy con `-D warnings`, smoke y rechazo de Host con puerto inesperado.
+- GAP-004 en desarrollo en `hardening/crash-recovery-durability`: `flock` por directorio de datos, fsync ordenado, validación del puntero activo y limpieza fail-closed de staging/punteros temporales. Añade `libc` como dependencia directa ya presente en el lockfile.
+- No se ha fusionado GAP-004; CI/WSL2 pendientes. GAP-012 (ZIP grandes y nombres duplicados), GAP-010 (systemd) y el resto de brechas siguen abiertos.
 
 ## Validar en WSL2
 
@@ -34,10 +36,11 @@ Otra terminal: exportar el mismo token, ejecutar `bash scripts/smoke.sh`. Despu�
 
 ## Próximo lote
 
-1. Ejecutar smoke y prueba manual de reinicio/persistencia en WSL2; revisar primera ejecución de GitHub Actions.
-2. GAP-006: ampliar pruebas de ZIP/gateway (symlink, duplicados, tamaño, CRC, path, cabeceras).
-3. GAP-004/010: fsync, recuperación de staging, lock de proceso y servicio systemd.
-4. GAP-009: threat model, validación Host, límites de tiempo, secretos y seguridad de red.
-5. GAP-007: modularización/configuración/tracing; después GAP-011 SQLite y contrato frontend.
+1. Validar `hardening/crash-recovery-durability` en CI y WSL2: fmt, check, tests, Clippy, smoke, segundo proceso rechazado y reinicio conservando el `current`.
+2. Si todo pasa, integrar GAP-004 y actualizar `GAPS.md`/`VALIDATION_LOG.md`.
+3. GAP-012: prueba de ZIP multi-MiB y semántica de entradas duplicadas.
+4. GAP-010: unidad systemd con usuario dedicado y arranque/parada/reinicio.
+5. GAP-009: threat model, timeouts, secretos y seguridad de red.
+6. GAP-007: modularización/configuración/tracing; después GAP-011 SQLite y contrato frontend.
 
 Consultar ROADMAP.md y GAPS.md antes de modificar el alcance.
