@@ -1,5 +1,6 @@
 mod api;
 mod archive;
+mod catalog;
 mod config;
 mod gateway;
 mod observability;
@@ -23,6 +24,7 @@ type ApiError = (StatusCode, String);
 #[derive(Clone)]
 struct AppState {
     root: PathBuf,
+    catalog: catalog::Catalog,
     security: SecurityState,
     storage_lock: Arc<Mutex<()>>,
     release_lock: Arc<RwLock<()>>,
@@ -102,14 +104,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         removed_pointer_temps = recovery.removed_pointer_temps,
         invalid_sites = recovery.invalid_sites,
     );
+    let catalog = catalog::Catalog::open(root.join("catalog.sqlite3")).await?;
+    let imported_sites = catalog.reconcile_filesystem(&root).await?;
+    tracing::info!(
+        event = "catalog.reconciliation.completed",
+        imported_sites,
+    );
     let state = AppState {
         root,
+        catalog,
         security: SecurityState::new(token),
         storage_lock: Arc::new(Mutex::new(())),
         release_lock: Arc::new(RwLock::new(())),
     };
     let api = api::api_router(state.clone());
-    let gateway = gateway::gateway_router(state);
+    let gateway = gateway::gateway_router(state.clone());
     let api_listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
     let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:8081").await?;
     tracing::info!(
@@ -121,6 +130,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         axum::serve(api_listener, api).with_graceful_shutdown(shutdown_signal()),
         axum::serve(gateway_listener, gateway).with_graceful_shutdown(shutdown_signal())
     )?;
+    state.catalog.close().await;
     tracing::info!(event = "process.stopped");
     Ok(())
 }
@@ -181,6 +191,7 @@ mod tests {
     fn test_state(dir: &TestDir) -> AppState {
         AppState {
             root: dir.0.clone(),
+            catalog: catalog::Catalog::new(dir.0.join("catalog.sqlite3")).unwrap(),
             security: SecurityState::new(TOKEN.to_owned()),
             storage_lock: Arc::new(Mutex::new(())),
             release_lock: Arc::new(RwLock::new(())),
