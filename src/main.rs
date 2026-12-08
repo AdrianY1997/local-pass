@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
-    io,
+    io::{self, Write},
     path::{Path as FsPath, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
