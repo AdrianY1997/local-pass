@@ -1,62 +1,29 @@
-use axum::{
-    body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Extension, FromRequest, Path, Request, State},
-    http::{header, uri::Authority, HeaderMap, Method, StatusCode},
-    middleware::{self, Next},
-    response::{IntoResponse, Response},
-    routing::{get, post},
-    Json, Router,
-};
-use serde_json::{json, Value};
+mod api;
+mod archive;
+mod config;
+mod gateway;
+mod observability;
+mod security;
+mod storage;
+
+use config::Config;
+use security::SecurityState;
+
+use axum::http::StatusCode;
 use std::{
-    collections::BTreeMap,
-    fs::{self, File, OpenOptions},
-    io::{self, Cursor, Read, Write},
-    path::{Component, Path as FsPath, PathBuf},
+    fs, io,
+    path::PathBuf,
     sync::{Arc, Mutex},
-    time::{Duration, Instant, SystemTime},
 };
-use subtle::ConstantTimeEq;
-use tokio::sync::{OwnedSemaphorePermit, RwLock, Semaphore};
-use tower::ServiceExt;
-use tower_http::services::ServeDir;
+use tokio::sync::RwLock;
 use uuid::Uuid;
 
-const MAX_UPLOAD: usize = 32 * 1024 * 1024;
-const MAX_UNPACKED: u64 = 128 * 1024 * 1024;
-const MAX_ENTRIES: usize = 5000;
-const MAX_ADMIN_IN_FLIGHT: usize = 4;
-const MAX_ADMIN_REQUESTS_PER_MINUTE: usize = 120;
-const UPLOAD_BODY_TIMEOUT: Duration = Duration::from_secs(60);
-const GATEWAY_DISPATCH_TIMEOUT: Duration = Duration::from_secs(10);
-const MAX_RETAINED_RELEASES: usize = 5;
-const MAX_SITE_STORAGE_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_HOST_STORAGE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
-const MIN_FREE_DISK_BYTES: u64 = 1024 * 1024 * 1024;
-type AdminPermit = Arc<OwnedSemaphorePermit>;
 type ApiError = (StatusCode, String);
-type ApiResult = Result<Json<Value>, ApiError>;
-
-struct AdminRateLimit {
-    window_started: Instant,
-    requests: usize,
-}
-
-impl AdminRateLimit {
-    fn new() -> Self {
-        Self {
-            window_started: Instant::now(),
-            requests: 0,
-        }
-    }
-}
 
 #[derive(Clone)]
 struct AppState {
     root: PathBuf,
-    token: Arc<str>,
-    admission: Arc<Semaphore>,
-    rate_limit: Arc<Mutex<AdminRateLimit>>,
+    security: SecurityState,
     storage_lock: Arc<Mutex<()>>,
     release_lock: Arc<RwLock<()>>,
 }
@@ -65,7 +32,7 @@ fn bad(message: impl Into<String>) -> ApiError {
     (StatusCode::BAD_REQUEST, message.into())
 }
 fn internal(err: impl std::fmt::Display) -> ApiError {
-    eprintln!("storage error: {err}");
+    tracing::error!(event = "storage.operation.failed", error = %err);
     (StatusCode::INTERNAL_SERVER_ERROR, "storage error".into())
 }
 fn missing() -> ApiError {
@@ -91,1124 +58,6 @@ fn valid_release(id: &str) -> bool {
         .map(|u| u.to_string() == id)
         .unwrap_or(false)
 }
-fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    bool::from(left.ct_eq(right))
-}
-
-fn authorized(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
-    let supplied = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "));
-    if supplied
-        .map(|candidate| constant_time_eq(candidate.as_bytes(), state.token.as_bytes()))
-        .unwrap_or(false)
-    {
-        Ok(())
-    } else {
-        Err((StatusCode::UNAUTHORIZED, "invalid token".into()))
-    }
-}
-
-fn take_admin_rate_limit(state: &AppState) -> Result<(), u64> {
-    let now = Instant::now();
-    let mut limit = state
-        .rate_limit
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let elapsed = now.saturating_duration_since(limit.window_started);
-    if elapsed >= Duration::from_secs(60) {
-        limit.window_started = now;
-        limit.requests = 0;
-    }
-    if limit.requests >= MAX_ADMIN_REQUESTS_PER_MINUTE {
-        let remaining = Duration::from_secs(60).saturating_sub(elapsed);
-        return Err(remaining.as_secs().max(1));
-    }
-    limit.requests += 1;
-    Ok(())
-}
-
-// Authenticate and admit requests before Axum extracts the potentially large body.
-async fn admin_guard(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
-    if let Err(retry_after) = take_admin_rate_limit(&state) {
-        let mut response = (
-            StatusCode::TOO_MANY_REQUESTS,
-            "administrative rate limit exceeded",
-        )
-            .into_response();
-        if let Ok(value) = header::HeaderValue::from_str(&retry_after.to_string()) {
-            response.headers_mut().insert(header::RETRY_AFTER, value);
-        }
-        return response;
-    }
-    if let Err(error) = authorized(&state, request.headers()) {
-        return error.into_response();
-    }
-    let permit = match state.admission.clone().try_acquire_owned() {
-        Ok(permit) => Arc::new(permit),
-        Err(_) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "administrative capacity reached",
-            )
-                .into_response();
-        }
-    };
-    request.extensions_mut().insert(permit);
-    next.run(request).await
-}
-
-fn api_host(headers: &HeaderMap) -> Option<String> {
-    let mut values = headers.get_all(header::HOST).iter();
-    let value = values.next()?;
-    if values.next().is_some() {
-        return None;
-    }
-    let authority = value.to_str().ok()?.parse::<Authority>().ok()?;
-    if authority.as_str().contains('@') || authority.port_u16() != Some(8080) {
-        return None;
-    }
-    let host = authority.host().to_ascii_lowercase();
-    matches!(host.as_str(), "localhost" | "127.0.0.1").then_some(host)
-}
-
-fn same_origin_or_no_origin(headers: &HeaderMap, host: &str) -> bool {
-    let mut values = headers.get_all(header::ORIGIN).iter();
-    let Some(value) = values.next() else {
-        return true;
-    };
-    if values.next().is_some() {
-        return false;
-    }
-    let Ok(origin) = value.to_str() else {
-        return false;
-    };
-    origin == format!("http://{host}:8080")
-}
-
-async fn api_request_guard(request: Request, next: Next) -> Response {
-    let Some(host) = api_host(request.headers()) else {
-        return StatusCode::MISDIRECTED_REQUEST.into_response();
-    };
-    if !same_origin_or_no_origin(request.headers(), &host) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let mut response = next.run(request).await;
-    response.headers_mut().insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        header::HeaderValue::from_static("nosniff"),
-    );
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        header::HeaderValue::from_static("no-store"),
-    );
-    response.headers_mut().insert(
-        header::HeaderName::from_static("referrer-policy"),
-        header::HeaderValue::from_static("no-referrer"),
-    );
-    response
-}
-
-// Bound upload-body time independently of deploy execution: a timed-out body
-// must not leave a detached blocking deployment running in the background.
-struct TimedBytes(Bytes);
-
-impl<S> FromRequest<S> for TimedBytes
-where
-    S: Send + Sync,
-{
-    type Rejection = Response;
-
-    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
-        match tokio::time::timeout(UPLOAD_BODY_TIMEOUT, Bytes::from_request(request, state)).await {
-            Ok(Ok(bytes)) => Ok(Self(bytes)),
-            Ok(Err(rejection)) => Err(rejection.into_response()),
-            Err(_) => Err((StatusCode::REQUEST_TIMEOUT, "upload body timed out").into_response()),
-        }
-    }
-}
-
-async fn gateway_request_timeout(request: Request, next: Next) -> Response {
-    match tokio::time::timeout(GATEWAY_DISPATCH_TIMEOUT, next.run(request)).await {
-        Ok(response) => response,
-        Err(_) => StatusCode::GATEWAY_TIMEOUT.into_response(),
-    }
-}
-
-fn invalid_data(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, message)
-}
-
-fn release_is_complete(site: &FsPath, id: &str) -> bool {
-    if !valid_release(id) {
-        return false;
-    }
-    let releases = site.join("releases");
-    let Ok(releases_meta) = fs::symlink_metadata(&releases) else {
-        return false;
-    };
-    if !releases_meta.file_type().is_dir() {
-        return false;
-    }
-    let release = releases.join(id);
-    let Ok(release_meta) = fs::symlink_metadata(&release) else {
-        return false;
-    };
-    if !release_meta.file_type().is_dir() {
-        return false;
-    }
-    fs::symlink_metadata(release.join("index.html"))
-        .map(|meta| meta.file_type().is_file())
-        .unwrap_or(false)
-}
-
-fn current(site: &FsPath) -> io::Result<String> {
-    let pointer = site.join("current");
-    let metadata = fs::symlink_metadata(&pointer)?;
-    if !metadata.file_type().is_file() {
-        return Err(invalid_data("release pointer is not a regular file"));
-    }
-    let id = fs::read_to_string(pointer)?;
-    if release_is_complete(site, &id) {
-        Ok(id)
-    } else {
-        Err(invalid_data("release pointer is invalid or incomplete"))
-    }
-}
-
-struct ActivationError {
-    source: io::Error,
-    pointer_updated: bool,
-}
-
-fn activate(site: &FsPath, id: &str) -> Result<(), ActivationError> {
-    let temp = site.join(format!(".current-{}", Uuid::new_v4()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .map_err(|source| ActivationError {
-            source,
-            pointer_updated: false,
-        })?;
-
-    if let Err(source) = file.write_all(id.as_bytes()) {
-        drop(file);
-        let _ = fs::remove_file(&temp);
-        return Err(ActivationError {
-            source,
-            pointer_updated: false,
-        });
-    }
-    if let Err(source) = file.sync_all() {
-        drop(file);
-        let _ = fs::remove_file(&temp);
-        return Err(ActivationError {
-            source,
-            pointer_updated: false,
-        });
-    }
-    drop(file);
-
-    if let Err(source) = fs::rename(&temp, site.join("current")) {
-        let _ = fs::remove_file(&temp);
-        return Err(ActivationError {
-            source,
-            pointer_updated: false,
-        });
-    }
-
-    // Once rename succeeds, the new pointer is visible. If directory fsync
-    // fails, retain the release: deleting it could leave current dangling.
-    sync_dir(site).map_err(|source| ActivationError {
-        source,
-        pointer_updated: true,
-    })
-}
-
-fn sync_dir(path: &FsPath) -> io::Result<()> {
-    File::open(path)?.sync_all()
-}
-
-fn mark_release_created(path: &FsPath) -> io::Result<()> {
-    File::open(path)?.set_times(std::fs::FileTimes::new().set_modified(SystemTime::now()))?;
-    sync_dir(path)
-}
-
-fn create_dir_durable(path: &FsPath) -> io::Result<()> {
-    match fs::create_dir(path) {
-        Ok(()) => {
-            if let Some(parent) = path.parent() {
-                sync_dir(parent)?;
-            }
-            Ok(())
-        }
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-            let metadata = fs::symlink_metadata(path)?;
-            if metadata.file_type().is_dir() {
-                Ok(())
-            } else {
-                Err(invalid_data("expected a real directory"))
-            }
-        }
-        Err(err) => Err(err),
-    }
-}
-
-fn sync_tree_dirs(path: &FsPath) -> io::Result<()> {
-    for entry in fs::read_dir(path)? {
-        let entry = entry?;
-        let file_type = entry.file_type()?;
-        if file_type.is_dir() {
-            sync_tree_dirs(&entry.path())?;
-        } else if !file_type.is_file() {
-            return Err(invalid_data(
-                "unexpected non-regular file in staging release",
-            ));
-        }
-    }
-    sync_dir(path)
-}
-
-#[cfg(unix)]
-fn acquire_process_lock(root: &FsPath) -> io::Result<File> {
-    use std::os::fd::AsRawFd;
-
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(root.join(".local-paas.lock"))?;
-    // flock locks are released by the kernel when this file descriptor closes
-    // or the process exits, including after an unclean termination.
-    // SAFETY: the descriptor is valid for the duration of this call, and flock
-    // does not retain the descriptor after returning.
-    let result = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-    if result != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    sync_dir(root)?;
-    Ok(lock)
-}
-
-#[cfg(not(unix))]
-fn acquire_process_lock(_root: &FsPath) -> io::Result<File> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "process locking and durable directory sync require a Unix filesystem",
-    ))
-}
-
-#[derive(Default)]
-struct RecoveryReport {
-    removed_staging: usize,
-    removed_pointer_temps: usize,
-    invalid_sites: usize,
-}
-
-fn recover_data_dir(root: &FsPath) -> io::Result<RecoveryReport> {
-    let mut report = RecoveryReport::default();
-
-    for site_entry in fs::read_dir(root)? {
-        let site_entry = site_entry?;
-        if !site_entry.file_type()?.is_dir() {
-            continue;
-        }
-        let site = site_entry.path();
-        let mut changed = false;
-
-        for entry in fs::read_dir(&site)? {
-            let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let file_type = entry.file_type()?;
-
-            if let Some(id) = name.strip_prefix(".staging-") {
-                if valid_release(id) && file_type.is_dir() {
-                    fs::remove_dir_all(entry.path())?;
-                    report.removed_staging += 1;
-                    changed = true;
-                }
-            } else if let Some(id) = name.strip_prefix(".current-") {
-                if valid_release(id) && file_type.is_file() {
-                    fs::remove_file(entry.path())?;
-                    report.removed_pointer_temps += 1;
-                    changed = true;
-                }
-            }
-        }
-
-        if changed {
-            sync_dir(&site)?;
-        }
-
-        match fs::symlink_metadata(site.join("current")) {
-            Ok(_) => {
-                if let Err(err) = current(&site) {
-                    report.invalid_sites += 1;
-                    eprintln!(
-                        "recovery: site {} has an invalid active release; leaving it offline: {err}",
-                        site.display()
-                    );
-                }
-            }
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                // A site without a committed pointer stays offline. Never
-                // guess an active release from directory ordering or timestamps.
-            }
-            Err(err) => return Err(err),
-        }
-    }
-
-    Ok(report)
-}
-
-#[derive(Default)]
-struct GcReport {
-    removed_releases: usize,
-    freed_bytes: u64,
-    host_usage_bytes: u64,
-    host_over_quota: bool,
-    over_quota_sites: Vec<String>,
-}
-
-struct ReleaseRecord {
-    site_name: String,
-    id: String,
-    path: PathBuf,
-    bytes: u64,
-    modified: SystemTime,
-    active: bool,
-    pending: bool,
-    protected_site: bool,
-    deleted: bool,
-}
-
-fn directory_size(root: &FsPath) -> io::Result<u64> {
-    let metadata = fs::symlink_metadata(root)?;
-    if !metadata.file_type().is_dir() {
-        return Err(invalid_data("release path is not a real directory"));
-    }
-
-    let mut pending = vec![root.to_path_buf()];
-    let mut total = 0u64;
-    while let Some(directory) = pending.pop() {
-        for entry in fs::read_dir(directory)? {
-            let entry = entry?;
-            let metadata = fs::symlink_metadata(entry.path())?;
-            if metadata.file_type().is_dir() {
-                pending.push(entry.path());
-            } else if metadata.file_type().is_file() {
-                total = total
-                    .checked_add(metadata.len())
-                    .ok_or_else(|| invalid_data("release size overflow"))?;
-            } else {
-                return Err(invalid_data("unexpected special file in release"));
-            }
-        }
-    }
-    Ok(total)
-}
-
-fn scan_release_records(
-    root: &FsPath,
-    pending_release: Option<(&str, &str)>,
-) -> io::Result<Vec<ReleaseRecord>> {
-    let mut records = Vec::new();
-    for site_entry in fs::read_dir(root)? {
-        let site_entry = site_entry?;
-        if !site_entry.file_type()?.is_dir() {
-            continue;
-        }
-        let site_name = site_entry
-            .file_name()
-            .into_string()
-            .map_err(|_| invalid_data("site directory name is not UTF-8"))?;
-        if !valid_site(&site_name) {
-            continue;
-        }
-        let site_path = site_entry.path();
-        let releases_path = site_path.join("releases");
-        let releases_metadata = match fs::symlink_metadata(&releases_path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        if !releases_metadata.file_type().is_dir() {
-            return Err(invalid_data("releases path is not a real directory"));
-        }
-
-        // A missing or corrupt current pointer is ambiguous. Preserve every
-        // release for that site rather than guessing which one is disposable.
-        let active = current(&site_path).ok();
-        let protect_all = active.is_none();
-
-        for release_entry in fs::read_dir(&releases_path)? {
-            let release_entry = release_entry?;
-            if !release_entry.file_type()?.is_dir() {
-                return Err(invalid_data("unexpected non-directory in releases"));
-            }
-            let id = release_entry
-                .file_name()
-                .into_string()
-                .map_err(|_| invalid_data("release id is not UTF-8"))?;
-            if !valid_release(&id) {
-                return Err(invalid_data("unexpected entry in releases directory"));
-            }
-            let path = release_entry.path();
-            let metadata = fs::symlink_metadata(&path)?;
-            let bytes = directory_size(&path)?;
-            let modified = metadata.modified()?;
-            let pending = pending_release
-                .map(|(pending_site, pending_id)| pending_site == site_name && pending_id == id)
-                .unwrap_or(false);
-            records.push(ReleaseRecord {
-                site_name: site_name.clone(),
-                id: id.clone(),
-                path,
-                bytes,
-                modified,
-                active: active.as_deref() == Some(id.as_str()),
-                pending,
-                protected_site: protect_all,
-                deleted: false,
-            });
-        }
-    }
-    Ok(records)
-}
-
-fn usage_by_site(records: &[ReleaseRecord]) -> BTreeMap<String, u64> {
-    let mut usage = BTreeMap::new();
-    for record in records.iter().filter(|record| !record.deleted) {
-        usage
-            .entry(record.site_name.clone())
-            .and_modify(|bytes: &mut u64| *bytes = bytes.saturating_add(record.bytes))
-            .or_insert(record.bytes);
-    }
-    usage
-}
-
-fn host_usage(records: &[ReleaseRecord]) -> u64 {
-    records
-        .iter()
-        .filter(|record| !record.deleted)
-        .fold(0u64, |total, record| total.saturating_add(record.bytes))
-}
-
-fn remove_release_record(
-    records: &mut [ReleaseRecord],
-    index: usize,
-    report: &mut GcReport,
-) -> io::Result<()> {
-    let path = records[index].path.clone();
-    let bytes = records[index].bytes;
-    let releases_path = path
-        .parent()
-        .ok_or_else(|| invalid_data("release has no parent directory"))?;
-    fs::remove_dir_all(&path)?;
-    sync_dir(releases_path)?;
-    records[index].deleted = true;
-    report.removed_releases += 1;
-    report.freed_bytes = report.freed_bytes.saturating_add(bytes);
-    Ok(())
-}
-
-fn collect_garbage_with_limits(
-    root: &FsPath,
-    pending_release: Option<(&str, &str)>,
-    retain_releases: usize,
-    site_quota_bytes: u64,
-    host_quota_bytes: u64,
-) -> io::Result<GcReport> {
-    let mut records = scan_release_records(root, pending_release)?;
-    let mut report = GcReport::default();
-
-    let mut by_site: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (index, record) in records.iter().enumerate() {
-        by_site
-            .entry(record.site_name.clone())
-            .or_default()
-            .push(index);
-    }
-
-    // First apply count-based retention. Always preserve the active release,
-    // the release currently being published, and every release in an
-    // ambiguous/offline site.
-    let mut retention_candidates = Vec::new();
-    for indices in by_site.values_mut() {
-        indices.sort_by(|left, right| {
-            records[*right]
-                .modified
-                .cmp(&records[*left].modified)
-                .then_with(|| records[*right].id.cmp(&records[*left].id))
-        });
-        for (position, index) in indices.iter().copied().enumerate() {
-            let record = &records[index];
-            if position >= retain_releases
-                && !record.active
-                && !record.pending
-                && !record.protected_site
-            {
-                retention_candidates.push(index);
-            }
-        }
-    }
-    for index in retention_candidates {
-        remove_release_record(&mut records, index, &mut report)?;
-    }
-
-    // Then enforce each site's byte quota by removing its oldest disposable
-    // releases. The active and pending releases are never candidates.
-    let site_usage = usage_by_site(&records);
-    for (site_name, mut used) in site_usage {
-        if used <= site_quota_bytes {
-            continue;
-        }
-        let mut candidates: Vec<usize> = records
-            .iter()
-            .enumerate()
-            .filter(|(_, record)| {
-                record.site_name == site_name
-                    && !record.deleted
-                    && !record.active
-                    && !record.pending
-                    && !record.protected_site
-            })
-            .map(|(index, _)| index)
-            .collect();
-        candidates.sort_by(|left, right| {
-            records[*left]
-                .modified
-                .cmp(&records[*right].modified)
-                .then_with(|| records[*left].id.cmp(&records[*right].id))
-        });
-        for index in candidates {
-            if used <= site_quota_bytes {
-                break;
-            }
-            let bytes = records[index].bytes;
-            remove_release_record(&mut records, index, &mut report)?;
-            used = used.saturating_sub(bytes);
-        }
-    }
-
-    // Finally enforce the host-wide quota across all sites, oldest first.
-    let mut used = host_usage(&records);
-    if used > host_quota_bytes {
-        let mut candidates: Vec<usize> = records
-            .iter()
-            .enumerate()
-            .filter(|(_, record)| {
-                !record.deleted && !record.active && !record.pending && !record.protected_site
-            })
-            .map(|(index, _)| index)
-            .collect();
-        candidates.sort_by(|left, right| {
-            records[*left]
-                .modified
-                .cmp(&records[*right].modified)
-                .then_with(|| records[*left].site_name.cmp(&records[*right].site_name))
-                .then_with(|| records[*left].id.cmp(&records[*right].id))
-        });
-        for index in candidates {
-            if used <= host_quota_bytes {
-                break;
-            }
-            let bytes = records[index].bytes;
-            remove_release_record(&mut records, index, &mut report)?;
-            used = used.saturating_sub(bytes);
-        }
-    }
-
-    let final_site_usage = usage_by_site(&records);
-    report.host_usage_bytes = host_usage(&records);
-    report.host_over_quota = report.host_usage_bytes > host_quota_bytes;
-    report.over_quota_sites = final_site_usage
-        .into_iter()
-        .filter(|(_, bytes)| *bytes > site_quota_bytes)
-        .map(|(site, _)| site)
-        .collect();
-    Ok(report)
-}
-
-fn collect_garbage(root: &FsPath, pending_release: Option<(&str, &str)>) -> io::Result<GcReport> {
-    collect_garbage_with_limits(
-        root,
-        pending_release,
-        MAX_RETAINED_RELEASES,
-        MAX_SITE_STORAGE_BYTES,
-        MAX_HOST_STORAGE_BYTES,
-    )
-}
-
-fn storage_usage(root: &FsPath) -> io::Result<(u64, Vec<Value>)> {
-    let records = scan_release_records(root, None)?;
-    let mut sites: BTreeMap<String, (u64, usize)> = BTreeMap::new();
-    for record in records.iter() {
-        let entry = sites.entry(record.site_name.clone()).or_insert((0, 0));
-        entry.0 = entry.0.saturating_add(record.bytes);
-        entry.1 = entry.1.saturating_add(1);
-    }
-    let host_bytes = host_usage(&records);
-    let site_values = sites
-        .into_iter()
-        .map(|(site, (used_bytes, release_count))| {
-            json!({
-                "site": site,
-                "used_bytes": used_bytes,
-                "quota_bytes": MAX_SITE_STORAGE_BYTES,
-                "release_count": release_count
-            })
-        })
-        .collect();
-    Ok((host_bytes, site_values))
-}
-
-#[cfg(unix)]
-fn available_disk_bytes(path: &FsPath) -> io::Result<u64> {
-    use std::{ffi::CString, os::unix::ffi::OsStrExt};
-
-    let path = CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| invalid_data("invalid data directory path"))?;
-    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: path is a valid NUL-terminated C string and stats points to
-    // writable storage for the statvfs result.
-    let result = unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) };
-    if result != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: statvfs initialized stats after returning success.
-    let stats = unsafe { stats.assume_init() };
-    Ok(stats.f_bavail.saturating_mul(stats.f_frsize))
-}
-
-#[cfg(not(unix))]
-fn available_disk_bytes(_path: &FsPath) -> io::Result<u64> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "disk reserve checks require a Unix filesystem",
-    ))
-}
-
-fn archive_declared_size(body: &Bytes) -> Result<u64, ApiError> {
-    let mut archive =
-        zip::ZipArchive::new(Cursor::new(body.clone())).map_err(|_| bad("invalid ZIP"))?;
-    archive
-        .validate_header_consistency()
-        .map_err(|_| bad("inconsistent or duplicate ZIP entry metadata"))?;
-    if archive.len() > MAX_ENTRIES {
-        return Err(bad("too many ZIP entries"));
-    }
-    let mut total = 0u64;
-    for index in 0..archive.len() {
-        let entry = archive
-            .by_index(index)
-            .map_err(|_| bad("invalid ZIP entry"))?;
-        total = total
-            .checked_add(entry.size())
-            .ok_or_else(|| bad("unpacked ZIP size overflow"))?;
-        if total > MAX_UNPACKED {
-            return Err(bad("unpacked ZIP exceeds limit"));
-        }
-    }
-    Ok(total)
-}
-
-fn storage_full() -> ApiError {
-    (
-        StatusCode::INSUFFICIENT_STORAGE,
-        "storage quota or free-space reserve exceeded".into(),
-    )
-}
-
-fn ensure_archive_dir(path: &FsPath) -> Result<(), ApiError> {
-    match fs::create_dir_all(path) {
-        Ok(()) => Ok(()),
-        Err(err)
-            if matches!(
-                err.kind(),
-                io::ErrorKind::AlreadyExists | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Err(bad("conflicting ZIP paths"))
-        }
-        Err(err) => Err(internal(err)),
-    }
-}
-
-fn unpack(body: Bytes, target: &FsPath) -> Result<u64, ApiError> {
-    unpack_with_limit(body, target, MAX_UNPACKED)
-}
-
-fn unpack_with_limit(body: Bytes, target: &FsPath, max_unpacked: u64) -> Result<u64, ApiError> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(body)).map_err(|_| bad("invalid ZIP"))?;
-    // This validates local/central header agreement, overlapping entries,
-    // and rejects duplicate names in the central directory.
-    archive
-        .validate_header_consistency()
-        .map_err(|_| bad("inconsistent or duplicate ZIP entry metadata"))?;
-    if archive.len() > MAX_ENTRIES {
-        return Err(bad("too many ZIP entries"));
-    }
-    let mut total = 0u64;
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(|_| bad("invalid ZIP entry"))?;
-        let relative = entry
-            .enclosed_name()
-            .ok_or_else(|| bad("unsafe ZIP path"))?;
-        if relative.as_os_str().is_empty()
-            || relative
-                .components()
-                .any(|c| !matches!(c, Component::Normal(_)))
-        {
-            return Err(bad("unsafe ZIP path"));
-        }
-        if let Some(mode) = entry.unix_mode() {
-            let kind = mode & 0o170000;
-            if kind != 0 && kind != 0o100000 && kind != 0o040000 {
-                return Err(bad("special files and symlinks are forbidden"));
-            }
-        }
-        let path = target.join(relative);
-        if entry.is_dir() {
-            ensure_archive_dir(&path)?;
-            continue;
-        }
-        let remaining = max_unpacked - total;
-        if entry.size() > remaining {
-            return Err(bad("unpacked ZIP exceeds limit"));
-        }
-        if let Some(parent) = path.parent() {
-            ensure_archive_dir(parent)?;
-        }
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|err| {
-                if err.kind() == io::ErrorKind::AlreadyExists {
-                    bad("duplicate ZIP path")
-                } else {
-                    internal(err)
-                }
-            })?;
-
-        // Read ZIP data separately from disk writes so corrupt entry data/CRC
-        // is reported as a client error rather than a storage failure.
-        let extraction = (|| -> Result<u64, ApiError> {
-            let mut written = 0u64;
-            let mut buffer = [0u8; 16 * 1024];
-            loop {
-                let count = entry
-                    .read(&mut buffer)
-                    .map_err(|_| bad("invalid ZIP entry data"))?;
-                if count == 0 {
-                    break;
-                }
-                let count = count as u64;
-                if count > remaining.saturating_sub(written) {
-                    return Err(bad("unpacked ZIP exceeds limit"));
-                }
-                out.write_all(&buffer[..count as usize]).map_err(internal)?;
-                written += count;
-            }
-            out.sync_all().map_err(internal)?;
-            Ok(written)
-        })();
-        match extraction {
-            Ok(written) => total += written,
-            Err(error) => {
-                drop(out);
-                let _ = fs::remove_file(&path);
-                return Err(error);
-            }
-        }
-    }
-    if !target.join("index.html").is_file() {
-        return Err(bad("index.html must be at the root of the ZIP"));
-    }
-    Ok(total)
-}
-
-async fn health() -> Json<Value> {
-    Json(json!({"status": "ok"}))
-}
-
-async fn usage(
-    State(state): State<AppState>,
-    Extension(permit): Extension<AdminPermit>,
-) -> ApiResult {
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let _guard = state.storage_lock.lock().map_err(internal)?;
-        let (host_used_bytes, sites) = storage_usage(&state.root).map_err(internal)?;
-        let free_bytes = available_disk_bytes(&state.root).map_err(internal)?;
-        Ok(Json(json!({
-            "host_used_bytes": host_used_bytes,
-            "host_quota_bytes": MAX_HOST_STORAGE_BYTES,
-            "free_bytes": free_bytes,
-            "reserved_free_bytes": MIN_FREE_DISK_BYTES,
-            "max_site_storage_bytes": MAX_SITE_STORAGE_BYTES,
-            "max_retained_releases": MAX_RETAINED_RELEASES,
-            "sites": sites
-        })))
-    })
-    .await
-    .map_err(internal)?
-}
-
-async fn garbage_collect(
-    State(state): State<AppState>,
-    Extension(permit): Extension<AdminPermit>,
-) -> ApiResult {
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let _storage_guard = state.storage_lock.lock().map_err(internal)?;
-        let _release_guard = state.release_lock.blocking_write();
-        let report = collect_garbage(&state.root, None).map_err(internal)?;
-        Ok(Json(json!({
-            "removed_releases": report.removed_releases,
-            "freed_bytes": report.freed_bytes,
-            "host_used_bytes": report.host_usage_bytes,
-            "host_quota_bytes": MAX_HOST_STORAGE_BYTES,
-            "host_over_quota": report.host_over_quota,
-            "over_quota_sites": report.over_quota_sites
-        })))
-    })
-    .await
-    .map_err(internal)?
-}
-
-async fn deploy(
-    State(state): State<AppState>,
-    Path(site): Path<String>,
-    Extension(permit): Extension<AdminPermit>,
-    body: TimedBytes,
-) -> ApiResult {
-    let body = body.0;
-    let path = site_path(&state, &site)?;
-    tokio::task::spawn_blocking(move || {
-        // Retain admission even if the HTTP client disconnects during blocking work.
-        let _permit = permit;
-        let _guard = state.storage_lock.lock().map_err(internal)?;
-        let declared_size = archive_declared_size(&body)?;
-        let free_before = available_disk_bytes(&state.root).map_err(internal)?;
-        if free_before.saturating_sub(MIN_FREE_DISK_BYTES) < declared_size {
-            return Err(storage_full());
-        }
-
-        let id = Uuid::new_v4().to_string();
-        create_dir_durable(&path).map_err(internal)?;
-        let releases = path.join("releases");
-        create_dir_durable(&releases).map_err(internal)?;
-        let staging = path.join(format!(".staging-{id}"));
-        fs::create_dir(&staging).map_err(internal)?;
-        sync_dir(&path).map_err(internal)?;
-        let result = (|| {
-            let unpacked = unpack(body, &staging)?;
-            sync_tree_dirs(&staging).map_err(internal)?;
-            // Retention order is based on release directory mtime, so stamp it
-            // at completion rather than inheriting the ZIP's entry order.
-            mark_release_created(&staging).map_err(internal)?;
-            let release = releases.join(&id);
-            fs::rename(&staging, &release).map_err(internal)?;
-            // Persist both sides of the rename before quota collection/publication.
-            sync_dir(&path).map_err(internal)?;
-            sync_dir(&releases).map_err(internal)?;
-
-            // Gateway requests hold a read lease until ServeDir has opened the
-            // requested file. GC and pointer changes take the exclusive lease.
-            let _release_guard = state.release_lock.blocking_write();
-            let gc = collect_garbage(&state.root, Some((site.as_str(), id.as_str())))
-                .map_err(internal)?;
-            if gc.host_over_quota || gc.over_quota_sites.iter().any(|name| name == &site) {
-                fs::remove_dir_all(&release).map_err(internal)?;
-                sync_dir(&releases).map_err(internal)?;
-                return Err(storage_full());
-            }
-            let free_after_extract = available_disk_bytes(&state.root).map_err(internal)?;
-            if free_after_extract < MIN_FREE_DISK_BYTES {
-                fs::remove_dir_all(&release).map_err(internal)?;
-                sync_dir(&releases).map_err(internal)?;
-                return Err(storage_full());
-            }
-
-            if let Err(err) = activate(&path, &id) {
-                if !err.pointer_updated {
-                    if let Err(cleanup) = fs::remove_dir_all(&release) {
-                        eprintln!("failed to clean unpublished release {id}: {cleanup}");
-                    } else if let Err(sync_error) = sync_dir(&releases) {
-                        eprintln!("failed to sync release cleanup for {id}: {sync_error}");
-                    }
-                } else {
-                    eprintln!("activation of release {id} is visible but not confirmed durable; retaining release");
-                }
-                return Err(internal(err.source));
-            }
-
-            let mut removed_releases = gc.removed_releases;
-            let mut freed_bytes = gc.freed_bytes;
-            match collect_garbage(&state.root, None) {
-                Ok(final_gc) => {
-                    removed_releases += final_gc.removed_releases;
-                    freed_bytes = freed_bytes.saturating_add(final_gc.freed_bytes);
-                }
-                Err(error) => {
-                    // Publication succeeded. Keep the deployment successful and
-                    // report the cleanup failure in the server log for retry.
-                    eprintln!("post-deploy garbage collection failed: {error}");
-                }
-            }
-
-            Ok(Json(json!({
-                "site": site,
-                "release": id,
-                "url": format!("http://{site}.localhost:8081/"),
-                "unpacked_bytes": unpacked,
-                "gc_removed_releases": removed_releases,
-                "gc_freed_bytes": freed_bytes
-            })))
-        })();
-        if result.is_err() && staging.exists() {
-            if let Err(cleanup) = fs::remove_dir_all(&staging) {
-                eprintln!("failed to clean staging directory {}: {cleanup}", staging.display());
-            } else if let Err(sync_error) = sync_dir(&path) {
-                eprintln!("failed to sync staging cleanup for {}: {sync_error}", staging.display());
-            }
-        }
-        result
-    })
-    .await
-    .map_err(internal)?
-}
-
-async fn history(
-    State(state): State<AppState>,
-    Path(site): Path<String>,
-    Extension(permit): Extension<AdminPermit>,
-) -> ApiResult {
-    let path = site_path(&state, &site)?;
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let _guard = state.storage_lock.lock().map_err(internal)?;
-        let active = current(&path).map_err(|err| {
-            if err.kind() == io::ErrorKind::NotFound {
-                missing()
-            } else {
-                internal(err)
-            }
-        })?;
-        let mut releases = Vec::new();
-        for entry in fs::read_dir(path.join("releases")).map_err(internal)? {
-            let entry = entry.map_err(internal)?;
-            let id = entry.file_name().to_string_lossy().into_owned();
-            if valid_release(&id) && entry.file_type().map_err(internal)?.is_dir() {
-                releases.push(id);
-            }
-        }
-        releases.sort();
-        Ok(Json(
-            json!({"site": site, "current": active, "releases": releases}),
-        ))
-    })
-    .await
-    .map_err(internal)?
-}
-
-async fn rollback(
-    State(state): State<AppState>,
-    Path((site, id)): Path<(String, String)>,
-    Extension(permit): Extension<AdminPermit>,
-) -> ApiResult {
-    let path = site_path(&state, &site)?;
-    if !valid_release(&id) {
-        return Err(bad("invalid release id"));
-    }
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let _guard = state.storage_lock.lock().map_err(internal)?;
-        if !release_is_complete(&path, &id) {
-            return Err(missing());
-        }
-        let _release_guard = state.release_lock.blocking_write();
-        activate(&path, &id).map_err(|err| internal(err.source))?;
-        Ok(Json(json!({"site": site, "current": id})))
-    })
-    .await
-    .map_err(internal)?
-}
-
-async fn serve_site(State(state): State<AppState>, request: Request) -> Response {
-    if request.method() != Method::GET && request.method() != Method::HEAD {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
-    }
-    let host = request
-        .headers()
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let authority = match host.parse::<Authority>() {
-        Ok(authority) => authority,
-        Err(_) => return (StatusCode::NOT_FOUND, "unknown site").into_response(),
-    };
-    if authority.as_str().contains('@') {
-        return (StatusCode::NOT_FOUND, "unknown site").into_response();
-    }
-    if authority.port_u16() != Some(8081) {
-        return (StatusCode::NOT_FOUND, "unknown site").into_response();
-    }
-    let name = authority.host().to_ascii_lowercase();
-    let Some(site) = name.strip_suffix(".localhost").filter(|s| valid_site(s)) else {
-        return (StatusCode::NOT_FOUND, "use http://<site>.localhost:8081/").into_response();
-    };
-    let path = state.root.join(site);
-    // Hold a read lease until ServeDir has opened the requested file. A GC
-    // writer cannot unlink this release in the current-read/open-file window.
-    let _release_guard = state.release_lock.read().await;
-    let id = match current(&path) {
-        Ok(id) => id,
-        Err(_) => return StatusCode::NOT_FOUND.into_response(),
-    };
-    let service = ServeDir::new(path.join("releases").join(id));
-    match service.oneshot(request).await {
-        Ok(response) => {
-            let mut response = response.map(Body::new);
-            response.headers_mut().insert(
-                header::X_CONTENT_TYPE_OPTIONS,
-                header::HeaderValue::from_static("nosniff"),
-            );
-            response.headers_mut().insert(
-                header::CACHE_CONTROL,
-                header::HeaderValue::from_static("no-cache"),
-            );
-            response
-        }
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    }
-}
-
-fn api_router(state: AppState) -> Router {
-    Router::new()
-        .route("/sites/{site}/deployments", post(deploy).get(history))
-        .route("/sites/{site}/rollback/{id}", post(rollback))
-        .route("/usage", get(usage))
-        .route("/gc", post(garbage_collect))
-        .route_layer(middleware::from_fn_with_state(state.clone(), admin_guard))
-        .route("/health", get(health))
-        .layer(DefaultBodyLimit::max(MAX_UPLOAD))
-        .layer(middleware::from_fn(api_request_guard))
-        .with_state(state)
-}
-
-fn gateway_router(state: AppState) -> Router {
-    Router::new()
-        .fallback(serve_site)
-        .layer(middleware::from_fn(gateway_request_timeout))
-        .with_state(state)
-}
-
 async fn shutdown_signal() {
     #[cfg(unix)]
     {
@@ -1229,24 +78,14 @@ async fn shutdown_signal() {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // systemd supplies the secret through a private credential directory.
-    // Keep PAAS_TOKEN as a convenient development fallback.
-    let token = if let Some(directory) = std::env::var_os("CREDENTIALS_DIRECTORY") {
-        fs::read_to_string(PathBuf::from(directory).join("api-token"))?
-    } else {
-        std::env::var("PAAS_TOKEN").unwrap_or_default()
-    };
-    let token = token.trim().to_owned();
-    if !(32..=128).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err(
-            "set PAAS_TOKEN or provide a valid systemd api-token credential (32–128 alphanumeric characters)"
-                .into(),
-        );
-    }
-    let root = PathBuf::from(std::env::var("PAAS_DATA_DIR").unwrap_or_else(|_| "data".into()));
+    observability::init();
+    tracing::info!(event = "process.started");
+    let config = Config::load()?;
+    let token = config.token;
+    let root = config.data_dir;
     fs::create_dir_all(&root)?;
     let root = fs::canonicalize(root)?;
-    let _process_lock = acquire_process_lock(&root).map_err(|err| {
+    let _process_lock = storage::acquire_process_lock(&root).map_err(|err| {
         if err.kind() == io::ErrorKind::WouldBlock {
             io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -1256,34 +95,58 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             err
         }
     })?;
-    let recovery = recover_data_dir(&root)?;
-    eprintln!(
-        "recovery: removed {} abandoned staging dirs and {} temporary pointers; {} sites left offline",
-        recovery.removed_staging, recovery.removed_pointer_temps, recovery.invalid_sites
+    let recovery = storage::recover_data_dir(&root)?;
+    tracing::info!(
+        event = "storage.recovery.completed",
+        removed_staging = recovery.removed_staging,
+        removed_pointer_temps = recovery.removed_pointer_temps,
+        invalid_sites = recovery.invalid_sites,
     );
     let state = AppState {
         root,
-        token: Arc::from(token),
-        admission: Arc::new(Semaphore::new(MAX_ADMIN_IN_FLIGHT)),
-        rate_limit: Arc::new(Mutex::new(AdminRateLimit::new())),
+        security: SecurityState::new(token),
         storage_lock: Arc::new(Mutex::new(())),
         release_lock: Arc::new(RwLock::new(())),
     };
-    let api = api_router(state.clone());
-    let gateway = gateway_router(state);
+    let api = api::api_router(state.clone());
+    let gateway = gateway::gateway_router(state);
     let api_listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
     let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:8081").await?;
-    println!("API: http://localhost:8080 | sites: http://<site>.localhost:8081");
+    tracing::info!(
+        event = "server.listeners.bound",
+        api = "127.0.0.1:8080",
+        gateway = "127.0.0.1:8081"
+    );
     tokio::try_join!(
         axum::serve(api_listener, api).with_graceful_shutdown(shutdown_signal()),
         axum::serve(gateway_listener, gateway).with_graceful_shutdown(shutdown_signal())
     )?;
+    tracing::info!(event = "process.stopped");
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::api::{api_router, MAX_UPLOAD};
+    use super::archive::{unpack, unpack_with_limit, MAX_ENTRIES, MAX_UNPACKED};
+    use super::gateway::gateway_router;
+    use super::storage::{
+        acquire_process_lock, collect_garbage, collect_garbage_with_limits, current,
+        directory_size, recover_data_dir,
+    };
     use super::*;
+    use axum::{
+        body::{Body, Bytes},
+        extract::Request,
+        http::{header, Method},
+    };
+    use serde_json::Value;
+    use std::fs::File;
+    use std::{
+        io::{Cursor, Write},
+        path::Path as FsPath,
+    };
+    use tower::ServiceExt;
     #[test]
     fn site_validation() {
         for value in ["demo", "app-1", "a"] {
@@ -1318,9 +181,7 @@ mod tests {
     fn test_state(dir: &TestDir) -> AppState {
         AppState {
             root: dir.0.clone(),
-            token: Arc::from(TOKEN),
-            admission: Arc::new(Semaphore::new(MAX_ADMIN_IN_FLIGHT)),
-            rate_limit: Arc::new(Mutex::new(AdminRateLimit::new())),
+            security: SecurityState::new(TOKEN.to_owned()),
             storage_lock: Arc::new(Mutex::new(())),
             release_lock: Arc::new(RwLock::new(())),
         }
@@ -1609,9 +470,10 @@ mod tests {
         let dir = TestDir::new();
         let state = test_state(&dir);
         let _held = state
+            .security
             .admission
             .clone()
-            .acquire_many_owned(MAX_ADMIN_IN_FLIGHT as u32)
+            .acquire_many_owned(security::MAX_ADMIN_IN_FLIGHT as u32)
             .await
             .unwrap();
         let api = api_router(state);
@@ -2076,12 +938,15 @@ mod tests {
 
     #[test]
     fn bearer_token_comparison_checks_all_bytes_and_exact_length() {
-        assert!(constant_time_eq(TOKEN.as_bytes(), TOKEN.as_bytes()));
+        assert!(security::constant_time_eq(
+            TOKEN.as_bytes(),
+            TOKEN.as_bytes()
+        ));
         let mut wrong = TOKEN.as_bytes().to_vec();
         let last = wrong.len() - 1;
         wrong[last] ^= 1;
-        assert!(!constant_time_eq(TOKEN.as_bytes(), &wrong));
-        assert!(!constant_time_eq(
+        assert!(!security::constant_time_eq(TOKEN.as_bytes(), &wrong));
+        assert!(!security::constant_time_eq(
             &TOKEN.as_bytes()[..TOKEN.len() - 1],
             TOKEN.as_bytes()
         ));
@@ -2133,8 +998,8 @@ mod tests {
         let dir = TestDir::new();
         let state = test_state(&dir);
         {
-            let mut limit = state.rate_limit.lock().unwrap();
-            limit.requests = MAX_ADMIN_REQUESTS_PER_MINUTE;
+            let mut limit = state.security.rate_limit.lock().unwrap();
+            limit.requests = security::MAX_ADMIN_REQUESTS_PER_MINUTE;
         }
         let response = api_router(state)
             .oneshot(request(Method::GET, "/usage", Body::empty(), true))
@@ -2170,9 +1035,9 @@ mod tests {
             .unwrap();
         let payload: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(payload["host_used_bytes"], 6);
-        assert_eq!(payload["host_quota_bytes"], MAX_HOST_STORAGE_BYTES);
+        assert_eq!(payload["host_quota_bytes"], storage::MAX_HOST_STORAGE_BYTES);
         assert!(payload["free_bytes"].as_u64().unwrap() > 0);
-        assert_eq!(payload["reserved_free_bytes"], MIN_FREE_DISK_BYTES);
+        assert_eq!(payload["reserved_free_bytes"], storage::MIN_FREE_DISK_BYTES);
         assert_eq!(payload["sites"][0]["site"], "demo");
 
         let unauthorized_gc = api
