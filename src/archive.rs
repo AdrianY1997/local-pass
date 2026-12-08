@@ -11,7 +11,7 @@ use super::{bad, internal, ApiError};
 pub(super) const MAX_UNPACKED: u64 = 128 * 1024 * 1024;
 pub(super) const MAX_ENTRIES: usize = 5000;
 
-fn archive_declared_size(body: &Bytes) -> Result<u64, ApiError> {
+pub(super) fn archive_declared_size(body: &Bytes) -> Result<u64, ApiError> {
     let mut archive =
         zip::ZipArchive::new(Cursor::new(body.clone())).map_err(|_| bad("invalid ZIP"))?;
     archive
@@ -50,7 +50,7 @@ fn ensure_archive_dir(path: &FsPath) -> Result<(), ApiError> {
     }
 }
 
-fn unpack(body: Bytes, target: &FsPath) -> Result<u64, ApiError> {
+pub(super) fn unpack(body: Bytes, target: &FsPath) -> Result<u64, ApiError> {
     unpack_with_limit(body, target, MAX_UNPACKED)
 }
 
