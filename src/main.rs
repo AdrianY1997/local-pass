@@ -764,6 +764,11 @@ mod tests {
         assert_eq!(&bytes[local..local + 4], b"PK\x03\x04");
         let local_name_len = u16::from_le_bytes([bytes[local + 26], bytes[local + 27]]) as usize;
         assert_eq!(local_name_len, old.len());
+        assert_eq!(
+            &bytes[local + 30..local + 30 + local_name_len],
+            old.as_bytes(),
+            "local ZIP header name must match the central directory entry"
+        );
         bytes[local + 30..local + 30 + local_name_len].copy_from_slice(new.as_bytes());
         bytes[central + 46..central + 46 + old.len()].copy_from_slice(new.as_bytes());
     }
