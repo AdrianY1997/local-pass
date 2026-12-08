@@ -21,8 +21,8 @@ Repositorio: AdrianY1997/local-pass, rama main. Nombre del producto provisional:
 - PR #6 (GAP-010 systemd) integrado mediante squash `26dc31d370d6d189ce99f54a9474dedbc1bd0c7a`; CI y smoke WSL2 completo aprobados: usuario dedicado, restart, stop/start y persistencia.
 - PR #7 (GAP-009) validado en CI (39/39) y WSL2: Host/Origin/Bearer smoke, deploy/history/rejected archive/rollback/gateway y systemd dedicado con restart/stop/start/persistencia. Cierre acotado: no se probó manualmente slow-upload ni timeout TCP/header; TLS queda diferido hasta ingress.
 - GAP-007 completado con alcance acotado en PR #8 (`refactor/gap-007-modules-config-tracing`): módulos `config.rs`, `security.rs`, `archive.rs`, `storage.rs`, `api.rs`, `gateway.rs` y `observability.rs` extraídos; `main.rs` queda como bootstrap/estado compartido más pruebas. CI 40/40 y validación WSL2 completa, incluida observabilidad JSON, GC, apagado graceful, recuperación y `systemd-smoke.sh` con usuario dedicado, restart, stop/start y persistencia. Evidencia: `smoke-1796702678-441`. PR #8 listo para integrar.
-- Siguiente: GAP-011 (catálogo SQLite, migraciones y contrato frontend).
-- Después de GAP-007: GAP-011 (catálogo/SQLite).
+- GAP-011 en progreso en `feat/gap-011-sqlite-catalog`: módulo `catalog.rs`, migración `migrations/0001_create_projects.sql`, SQLite/SQLx en `PAAS_DATA_DIR/catalog.sqlite3`, reconciliación de sitios legacy y rutas autenticadas `/api/v1/projects`. Se añadieron pruebas de migración, reconciliación, symlink, metadatos, cursor y API. Pendiente regenerar Cargo.lock localmente, compilar, corregir lo que revele CI y validar WSL2/systemd.
+- Diseño detallado: `docs/GAP-011.md`.
 
 ## Validación WSL2 — GAP-007 completada
 
@@ -41,7 +41,7 @@ Para repetirla en el futuro, detener primero cualquier instancia manual que ocup
 
 No etiquetar v0.2.0 hasta completar los criterios de aceptación. Mantener API/gateway en loopback; no exponer este prototipo a Internet.
 
-Consultar ROADMAP.md y GAPS.md antes de modificar el alcance.
+Consultar ROADMAP.md, GAPS.md y GAP-011.md antes de modificar el alcance.
 
 ## GAP-010 — systemd
 
