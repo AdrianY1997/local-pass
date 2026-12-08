@@ -32,4 +32,4 @@ Estados: PENDIENTE, IMPLEMENTADO / VALIDACIÓN PENDIENTE, CERRADO (evidencia reg
 
 - GAP-012, PR #4 (`hardening/zip-streaming-duplicate-tests`): integrado en `main` mediante squash merge `5351b8dede1841b21971217906002a23b2b4a362`; `zip 9.0.5` fijado en Cargo.lock. CI [run 47958251582](https://github.com/AdrianY1997/local-pass/actions/runs/47958251582) verde. WSL2: fmt/check, 27/27 tests, Clippy con `-D warnings` y `scripts/smoke.sh` correctos (`smoke-1796691269-8512`). GAP-012 cerrado con alcance acotado.
 
-- GAP-005, PR #5 (`hardening/storage-quotas-gc`): CI [run 47961226427](https://github.com/AdrianY1997/local-pass/actions/runs/47961226427) verde, 36/36 tests, fmt/check/Clippy/build/smoke. WSL2 y revisión del comportamiento de GC en el filesystem de desarrollo pendientes; no cerrar hasta validación manual.
+- GAP-005, PR #5 (`hardening/storage-quotas-gc`): CI [run 47962041440](https://github.com/AdrianY1997/local-pass/actions/runs/47962041440) verde, 36/36 tests, fmt/check/Clippy/build/smoke. WSL2 y revisión del comportamiento de GC en el filesystem de desarrollo pendientes; no cerrar hasta validación manual.
