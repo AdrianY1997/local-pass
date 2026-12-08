@@ -125,14 +125,18 @@ mod tests {
         directory_size, recover_data_dir,
     };
     use super::*;
-    use axum::{body::{Body, Bytes}, extract::Request, http::{header, Method}};
+    use axum::{
+        body::{Body, Bytes},
+        extract::Request,
+        http::{header, Method},
+    };
     use serde_json::Value;
     use std::fs::File;
-    use tower::ServiceExt;
     use std::{
         io::{Cursor, Write},
         path::Path as FsPath,
     };
+    use tower::ServiceExt;
     #[test]
     fn site_validation() {
         for value in ["demo", "app-1", "a"] {
