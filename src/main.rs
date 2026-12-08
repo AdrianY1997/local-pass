@@ -196,6 +196,13 @@ fn sync_dir(path: &FsPath) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
+fn mark_release_created(path: &FsPath) -> io::Result<()> {
+    File::open(path)?.set_times(
+        std::fs::FileTimes::new().set_modified(SystemTime::now()),
+    )?;
+    sync_dir(path)
+}
+
 fn create_dir_durable(path: &FsPath) -> io::Result<()> {
     match fs::create_dir(path) {
         Ok(()) => {
@@ -868,6 +875,9 @@ async fn deploy(
         let result = (|| {
             let unpacked = unpack(body, &staging)?;
             sync_tree_dirs(&staging).map_err(internal)?;
+            // Retention order is based on release directory mtime, so stamp it
+            // at completion rather than inheriting the ZIP's entry order.
+            mark_release_created(&staging).map_err(internal)?;
             let release = releases.join(&id);
             fs::rename(&staging, &release).map_err(internal)?;
             // Persist both sides of the rename before quota collection/publication.
