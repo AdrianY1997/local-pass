@@ -139,8 +139,11 @@ fn take_admin_rate_limit(state: &AppState) -> Result<(), u64> {
 // Authenticate and admit requests before Axum extracts the potentially large body.
 async fn admin_guard(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
     if let Err(retry_after) = take_admin_rate_limit(&state) {
-        let mut response =
-            (StatusCode::TOO_MANY_REQUESTS, "administrative rate limit exceeded").into_response();
+        let mut response = (
+            StatusCode::TOO_MANY_REQUESTS,
+            "administrative rate limit exceeded",
+        )
+            .into_response();
         if let Ok(value) = header::HeaderValue::from_str(&retry_after.to_string()) {
             response.headers_mut().insert(header::RETRY_AFTER, value);
         }
@@ -1241,11 +1244,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         std::env::var("PAAS_TOKEN").unwrap_or_default()
     };
     let token = token.trim().to_owned();
-    if !(32..=128).contains(&token.len())
-        || !token.bytes().all(|b| b.is_ascii_alphanumeric())
-    {
+    if !(32..=128).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(
-            "set PAAS_TOKEN or provide a valid systemd api-token credential (32+ alphanumeric characters)"
+            "set PAAS_TOKEN or provide a valid systemd api-token credential (32–128 alphanumeric characters)"
                 .into(),
         );
     }
@@ -2087,7 +2088,10 @@ mod tests {
         let last = wrong.len() - 1;
         wrong[last] ^= 1;
         assert!(!constant_time_eq(TOKEN.as_bytes(), &wrong));
-        assert!(!constant_time_eq(&TOKEN.as_bytes()[..TOKEN.len() - 1], TOKEN.as_bytes()));
+        assert!(!constant_time_eq(
+            &TOKEN.as_bytes()[..TOKEN.len() - 1],
+            TOKEN.as_bytes()
+        ));
     }
 
     #[tokio::test]
@@ -2123,7 +2127,10 @@ mod tests {
             "no-store"
         );
         assert_eq!(
-            response.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            response
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .unwrap(),
             "nosniff"
         );
     }
