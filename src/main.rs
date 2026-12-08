@@ -8,6 +8,7 @@ use axum::{
     Json, Router,
 };
 use serde_json::{json, Value};
+use subtle::ConstantTimeEq;
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -91,15 +92,7 @@ fn valid_release(id: &str) -> bool {
         .unwrap_or(false)
 }
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
-    // Compare every byte up to the longer public input length; never return on
-    // the first mismatching token byte. The length difference is folded in.
-    let mut difference = left.len() ^ right.len();
-    for index in 0..left.len().max(right.len()) {
-        let left_byte = left.get(index).copied().unwrap_or_default();
-        let right_byte = right.get(index).copied().unwrap_or_default();
-        difference |= usize::from(left_byte ^ right_byte);
-    }
-    std::hint::black_box(difference) == 0
+    bool::from(left.ct_eq(right))
 }
 
 fn authorized(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
