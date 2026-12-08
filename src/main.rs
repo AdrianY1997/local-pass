@@ -797,6 +797,52 @@ async fn health() -> Json<Value> {
     Json(json!({"status": "ok"}))
 }
 
+
+async fn usage(
+    State(state): State<AppState>,
+    Extension(permit): Extension<AdminPermit>,
+) -> ApiResult {
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let _guard = state.storage_lock.lock().map_err(internal)?;
+        let (host_used_bytes, sites) = storage_usage(&state.root).map_err(internal)?;
+        let free_bytes = available_disk_bytes(&state.root).map_err(internal)?;
+        Ok(Json(json!({
+            "host_used_bytes": host_used_bytes,
+            "host_quota_bytes": MAX_HOST_STORAGE_BYTES,
+            "free_bytes": free_bytes,
+            "reserved_free_bytes": MIN_FREE_DISK_BYTES,
+            "max_site_storage_bytes": MAX_SITE_STORAGE_BYTES,
+            "max_retained_releases": MAX_RETAINED_RELEASES,
+            "sites": sites
+        })))
+    })
+    .await
+    .map_err(internal)?
+}
+
+async fn garbage_collect(
+    State(state): State<AppState>,
+    Extension(permit): Extension<AdminPermit>,
+) -> ApiResult {
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let _storage_guard = state.storage_lock.lock().map_err(internal)?;
+        let _release_guard = state.release_lock.blocking_write();
+        let report = collect_garbage(&state.root, None).map_err(internal)?;
+        Ok(Json(json!({
+            "removed_releases": report.removed_releases,
+            "freed_bytes": report.freed_bytes,
+            "host_used_bytes": report.host_usage_bytes,
+            "host_quota_bytes": MAX_HOST_STORAGE_BYTES,
+            "host_over_quota": report.host_over_quota,
+            "over_quota_sites": report.over_quota_sites
+        })))
+    })
+    .await
+    .map_err(internal)?
+}
+
 async fn deploy(
     State(state): State<AppState>,
     Path(site): Path<String>,
@@ -944,6 +990,7 @@ async fn rollback(
         if !release_is_complete(&path, &id) {
             return Err(missing());
         }
+        let _release_guard = state.release_lock.blocking_write();
         activate(&path, &id).map_err(|err| internal(err.source))?;
         Ok(Json(json!({"site": site, "current": id})))
     })
@@ -977,14 +1024,12 @@ async fn serve_site(State(state): State<AppState>, request: Request) -> Response
         return (StatusCode::NOT_FOUND, "use http://<site>.localhost:8081/").into_response();
     };
     let path = state.root.join(site);
-    let id = match tokio::task::spawn_blocking({
-        let path = path.clone();
-        move || current(&path)
-    })
-    .await
-    {
-        Ok(Ok(id)) => id,
-        _ => return StatusCode::NOT_FOUND.into_response(),
+    // Hold a read lease until ServeDir has opened the requested file. A GC
+    // writer cannot unlink this release in the current-read/open-file window.
+    let _release_guard = state.release_lock.read().await;
+    let id = match current(&path) {
+        Ok(id) => id,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
     };
     let service = ServeDir::new(path.join("releases").join(id));
     match service.oneshot(request).await {
@@ -1008,6 +1053,8 @@ fn api_router(state: AppState) -> Router {
     Router::new()
         .route("/sites/{site}/deployments", post(deploy).get(history))
         .route("/sites/{site}/rollback/{id}", post(rollback))
+        .route("/usage", get(usage))
+        .route("/gc", post(garbage_collect))
         .route_layer(middleware::from_fn_with_state(state.clone(), admin_guard))
         .route("/health", get(health))
         .layer(DefaultBodyLimit::max(MAX_UPLOAD))
@@ -1100,6 +1147,7 @@ mod tests {
             token: Arc::from(TOKEN),
             admission: Arc::new(Semaphore::new(MAX_ADMIN_IN_FLIGHT)),
             storage_lock: Arc::new(Mutex::new(())),
+            release_lock: Arc::new(RwLock::new(())),
         }
     }
 
