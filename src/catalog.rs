@@ -270,6 +270,10 @@ fn prepare_database_file(path: &Path) -> io::Result<()> {
             match options.open(path) {
                 Ok(file) => {
                     drop(file);
+                    #[cfg(unix)]
+                    if let Some(parent) = path.parent() {
+                        fs::File::open(parent)?.sync_all()?;
+                    }
                     Ok(())
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
