@@ -2,6 +2,7 @@ mod api;
 mod archive;
 mod config;
 mod gateway;
+mod observability;
 mod security;
 mod storage;
 
@@ -31,7 +32,7 @@ fn bad(message: impl Into<String>) -> ApiError {
     (StatusCode::BAD_REQUEST, message.into())
 }
 fn internal(err: impl std::fmt::Display) -> ApiError {
-    eprintln!("storage error: {err}");
+    tracing::error!(event = "storage.operation.failed", error = %err);
     (StatusCode::INTERNAL_SERVER_ERROR, "storage error".into())
 }
 fn missing() -> ApiError {
@@ -77,6 +78,8 @@ async fn shutdown_signal() {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    observability::init();
+    tracing::info!(event = "process.started");
     let config = Config::load()?;
     let token = config.token;
     let root = config.data_dir;
@@ -93,9 +96,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     })?;
     let recovery = storage::recover_data_dir(&root)?;
-    eprintln!(
-        "recovery: removed {} abandoned staging dirs and {} temporary pointers; {} sites left offline",
-        recovery.removed_staging, recovery.removed_pointer_temps, recovery.invalid_sites
+    tracing::info!(
+        event = "storage.recovery.completed",
+        removed_staging = recovery.removed_staging,
+        removed_pointer_temps = recovery.removed_pointer_temps,
+        invalid_sites = recovery.invalid_sites,
     );
     let state = AppState {
         root,
@@ -107,11 +112,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gateway = gateway::gateway_router(state);
     let api_listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
     let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:8081").await?;
-    println!("API: http://localhost:8080 | sites: http://<site>.localhost:8081");
+    tracing::info!(event = "server.listeners.bound", api = "127.0.0.1:8080", gateway = "127.0.0.1:8081");
     tokio::try_join!(
         axum::serve(api_listener, api).with_graceful_shutdown(shutdown_signal()),
         axum::serve(gateway_listener, gateway).with_graceful_shutdown(shutdown_signal())
     )?;
+    tracing::info!(event = "process.stopped");
     Ok(())
 }
 
