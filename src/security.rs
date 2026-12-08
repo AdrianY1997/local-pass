@@ -17,9 +17,9 @@ pub(super) const MAX_ADMIN_REQUESTS_PER_MINUTE: usize = 120;
 
 pub(super) type AdminPermit = Arc<OwnedSemaphorePermit>;
 
-struct AdminRateLimit {
+pub(super) struct AdminRateLimit {
     window_started: Instant,
-    requests: usize,
+    pub(super) requests: usize,
 }
 
 impl AdminRateLimit {
@@ -36,7 +36,7 @@ impl AdminRateLimit {
 pub(super) struct SecurityState {
     token: Arc<str>,
     pub(super) admission: Arc<Semaphore>,
-    rate_limit: Arc<Mutex<AdminRateLimit>>,
+    pub(super) rate_limit: Arc<Mutex<AdminRateLimit>>,
 }
 
 impl SecurityState {
