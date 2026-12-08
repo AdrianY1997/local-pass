@@ -112,7 +112,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gateway = gateway::gateway_router(state);
     let api_listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
     let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:8081").await?;
-    tracing::info!(event = "server.listeners.bound", api = "127.0.0.1:8080", gateway = "127.0.0.1:8081");
+    tracing::info!(
+        event = "server.listeners.bound",
+        api = "127.0.0.1:8080",
+        gateway = "127.0.0.1:8081"
+    );
     tokio::try_join!(
         axum::serve(api_listener, api).with_graceful_shutdown(shutdown_signal()),
         axum::serve(gateway_listener, gateway).with_graceful_shutdown(shutdown_signal())
