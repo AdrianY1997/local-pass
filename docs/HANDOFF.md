@@ -16,9 +16,9 @@ Repositorio: AdrianY1997/local-pass, rama main. Nombre del producto provisional:
 - PR #2 (hardening/zip-gateway-validation) fusionado en main; endurecimiento ZIP/gateway validado en CI y WSL2.
 - PR #3 (hardening/crash-recovery-durability) fusionado en main; GAP-004 cerrado con alcance acotado. WSL2 confirmó flock, persistencia de current tras reinicio del proceso y gateway correcto; no se probó corte eléctrico.
 - PR #4 (hardening/zip-streaming-duplicate-tests) fusionado en main, squash 5351b8dede1841b21971217906002a23b2b4a362; GAP-012 cerrado con alcance acotado. WSL2 27/27, fmt/check/Clippy/smoke y CI verdes.
-- PR #5 (hardening/storage-quotas-gc) abierto como borrador. Implementa cuotas, reserva de disco, retención y GC; CI run 47962041440 verde, 36/36 tests, fmt/check/Clippy/build/smoke. WSL2 pendiente. No fusionar hasta validación manual y revisión de la semántica de GC.
+- PR #5 (`hardening/storage-quotas-gc`) fusionado mediante squash `bd8965ce8385155f47dd088f05ea3e5af5d11cb4`; GAP-005 cerrado con alcance acotado. CI 36/36 y WSL2 36/36, fmt/check/Clippy, `/usage`, `/gc` y smoke aprobados.
 - Valores iniciales: 512 MiB por sitio, 10 GiB global, 1 GiB de espacio libre reservado y hasta 5 releases retenidas por sitio. Son constantes del prototipo, no configuración de producción.
-- Próxima brecha después de GAP-005: GAP-010 (systemd), GAP-009 (seguridad de red), GAP-007 (modularización/configuración/tracing) y GAP-011 (catálogo/SQLite).
+- Próxima brecha: completar GAP-010 (systemd) en WSL2; después GAP-009 (seguridad de red), GAP-007 (modularización/configuración/tracing) y GAP-011 (catálogo/SQLite).
 
 ## Validar en WSL2
 
@@ -39,10 +39,14 @@ Otra terminal: exportar el mismo token, ejecutar `bash scripts/smoke.sh`. Despu�
 
 ## Próximo lote
 
-1. GAP-005: completar validación WSL2, revisar GC y fusionar PR #5.
-2. GAP-010: unidad systemd con usuario dedicado y arranque/parada/reinicio.
-3. GAP-009: threat model, timeouts, secretos y seguridad de red.
-4. GAP-007: modularización/configuración/tracing.
-5. GAP-011: catálogo SQLite, migraciones y contrato frontend.
+1. GAP-010: validar en WSL2 la unidad systemd, usuario dedicado, credencial, SIGTERM, restart/stop/start y persistencia; después fusionar PR #6.
+2. GAP-009: threat model, timeouts, secretos y seguridad de red.
+3. GAP-007: modularización/configuración/tracing.
+4. GAP-011: catálogo SQLite, migraciones y contrato frontend.
 
 Consultar ROADMAP.md y GAPS.md antes de modificar el alcance.
+
+
+## GAP-010 — systemd
+
+En la rama `feat/systemd-service`, ejecutar `cargo build --release --locked` y `sudo bash scripts/install-systemd.sh`. El servicio usa `/var/lib/local-paas/deployments` y `/etc/local-paas/api-token`; no migra automáticamente `/opt/local-paas/deployments`. Validar con `sudo bash scripts/systemd-smoke.sh`, revisar `systemctl status local-paas` y `journalctl -u local-paas`. Detener cualquier `cargo run` previo antes de instalar.

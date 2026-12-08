@@ -25,8 +25,9 @@ Objetivo: PaaS propia, con núcleo en Rust, primero en WSL2 y después Linux ded
 - Validado en WSL2 y GitHub Actions: 17/17 pruebas, formato, check, Clippy, smoke de despliegue/historial/rechazo/auth/rollback y Host del gateway. Evidencia en `docs/VALIDATION_LOG.md`.
 - GAP-004 cerrado con alcance acotado e integrado en `main`: CI 22/22; WSL2 confirmó `flock`, reinicio conservando `current` y gateway. No hay prueba de corte eléctrico.
 - GAP-012: cerrado con alcance acotado e integrado en `main` mediante PR #4; CI y WSL2 27/27, streaming 3 MiB, duplicados, límites, rechazo y limpieza.
-- GAP-005: implementación abierta en PR #5; CI 36/36 verde. Falta validación WSL2 y revisión antes de integrar.
-- Después: servicio systemd (GAP-010), seguridad de red (GAP-009), modularización y tracing (GAP-007), catálogo/SQLite (GAP-011).
+- GAP-005: cerrado con alcance acotado e integrado en `main` mediante PR #5; CI y WSL2 36/36, fmt/check/Clippy, `/usage`, `/gc` y smoke aprobados.
+- GAP-010: implementación en PR #6 (`feat/systemd-service`); unidad, instalador y smoke listos para validar en WSL2.
+- Después: seguridad de red (GAP-009), modularización y tracing (GAP-007), catálogo/SQLite (GAP-011).
 - No publicar este prototipo en Internet.
 
 ## Seguimiento

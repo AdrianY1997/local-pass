@@ -1071,11 +1071,39 @@ fn gateway_router(state: AppState) -> Router {
     Router::new().fallback(serve_site).with_state(state)
 }
 
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .expect("failed to install SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = terminate.recv() => {},
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let token = std::env::var("PAAS_TOKEN").unwrap_or_default();
+    // systemd supplies the secret through a private credential directory.
+    // Keep PAAS_TOKEN as a convenient development fallback.
+    let token = if let Some(directory) = std::env::var_os("CREDENTIALS_DIRECTORY") {
+        fs::read_to_string(PathBuf::from(directory).join("api-token"))?
+    } else {
+        std::env::var("PAAS_TOKEN").unwrap_or_default()
+    };
+    let token = token.trim().to_owned();
     if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err("set PAAS_TOKEN to at least 32 alphanumeric characters".into());
+        return Err(
+            "set PAAS_TOKEN or provide a valid systemd api-token credential (32+ alphanumeric characters)"
+                .into(),
+        );
     }
     let root = PathBuf::from(std::env::var("PAAS_DATA_DIR").unwrap_or_else(|_| "data".into()));
     fs::create_dir_all(&root)?;
@@ -1108,8 +1136,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:8081").await?;
     println!("API: http://localhost:8080 | sites: http://<site>.localhost:8081");
     tokio::try_join!(
-        axum::serve(api_listener, api),
-        axum::serve(gateway_listener, gateway)
+        axum::serve(api_listener, api).with_graceful_shutdown(shutdown_signal()),
+        axum::serve(gateway_listener, gateway).with_graceful_shutdown(shutdown_signal())
     )?;
     Ok(())
 }
