@@ -17,8 +17,7 @@ use axum::{
 };
 use serde_json::{json, Value};
 use std::{
-    fs,
-    io,
+    fs, io,
     path::{Path as FsPath, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
