@@ -1341,9 +1341,9 @@ mod tests {
             .unwrap();
         let payload: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(payload["host_used_bytes"], 6);
-        assert_eq!(payload["host_quota_bytes"], MAX_HOST_STORAGE_BYTES);
+        assert_eq!(payload["host_quota_bytes"], storage::MAX_HOST_STORAGE_BYTES);
         assert!(payload["free_bytes"].as_u64().unwrap() > 0);
-        assert_eq!(payload["reserved_free_bytes"], MIN_FREE_DISK_BYTES);
+        assert_eq!(payload["reserved_free_bytes"], storage::MIN_FREE_DISK_BYTES);
         assert_eq!(payload["sites"][0]["site"], "demo");
 
         let unauthorized_gc = api
