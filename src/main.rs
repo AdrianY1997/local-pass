@@ -1838,6 +1838,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn garbage_collection_keeps_an_already_open_gateway_file_readable() {
+        let dir = TestDir::new();
+        let state = test_state(&dir);
+        let site = dir.0.join("demo");
+        let old = create_test_release(&site, "old-response-body", 1);
+        set_test_current(&site, &old);
+
+        let response = gateway_router(state.clone())
+            .oneshot(gateway_request("demo.localhost:8081"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let mut newer = Vec::new();
+        for second in 2..=6 {
+            newer.push(create_test_release(&site, "new-response-body", second));
+        }
+        set_test_current(&site, newer.last().unwrap());
+
+        let root = state.root.clone();
+        let release_lock = state.release_lock.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = release_lock.blocking_write();
+            collect_garbage(&root, None).unwrap()
+        })
+        .await
+        .unwrap();
+
+        assert!(!site.join("releases").join(&old).exists());
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"old-response-body");
+    }
+
+    #[tokio::test]
     async fn garbage_collection_waits_for_gateway_release_lease() {
         let lock = Arc::new(RwLock::new(()));
         let lease = lock.read().await;
