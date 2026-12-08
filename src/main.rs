@@ -18,7 +18,7 @@ use axum::{
 use serde_json::{json, Value};
 use std::{
     fs, io,
-    path::{Path as FsPath, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -451,7 +451,7 @@ mod tests {
     };
     use super::*;
     use std::fs::File;
-    use std::io::{Cursor, Write};
+    use std::{io::{Cursor, Write}, path::Path as FsPath};
     #[test]
     fn site_validation() {
         for value in ["demo", "app-1", "a"] {
