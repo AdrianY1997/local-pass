@@ -54,7 +54,14 @@ jobs:
 
       - name: Validate systemd unit
         run: |
+          if ! id local-paas >/dev/null 2>&1; then
+            sudo useradd --system --user-group --home-dir /var/lib/local-paas --shell /usr/sbin/nologin local-paas
+          fi
+          sudo install -d -o local-paas -g local-paas -m 0750 /var/lib/local-paas
+          sudo install -d -o root -g root -m 0755 /etc/local-paas
+          sudo install -m 0600 /dev/null /etc/local-paas/api-token
           sudo install -D -m 0755 target/debug/local-paas /usr/local/bin/local-paas
+          sudo install -D -m 0644 docs/SYSTEMD.md /usr/local/share/doc/local-paas/SYSTEMD.md
           systemd-analyze verify packaging/systemd/local-paas.service
 
       - name: Run API smoke test
