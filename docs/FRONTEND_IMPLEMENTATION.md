@@ -55,3 +55,5 @@ Integraciones GitHub/webhooks, infraestructura/telemetría, dominios/TLS, variab
 ## Integración con GAP-011 — nueva etapa del PR #1
 
 El catálogo remoto sustituye la lista local; no se hace una solicitud de historial por cada tarjeta. Listado paginado, filtro de páginas cargadas, detalle y PATCH de nombre/descripción. Login mediante catálogo autenticado, incluso vacío. Deploy/rollback refrescan detalle, historial y listado. El proxy fija el destino loopback y comprueba Host/Origin antes de reescribirlos; el prefijo /api de transporte se elimina exactamente una vez. No se modifican Rust ni sus protecciones. Se añaden pruebas del cliente API y política del proxy. CI y validación manual WSL2 pendientes para esta revisión. La sección inicial documenta el prototipo histórico, no el estado actual.
+
+- Primer CI de integración (`48237838326`): typecheck detectó ausencia de tipos Node.js para el proxy. Se añade `@types/node` y se valida Host/Origin original antes de normalizar Origin en middleware; se rechazan cabeceras duplicadas. Nueva CI pendiente.

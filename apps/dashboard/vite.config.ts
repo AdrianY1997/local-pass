@@ -1,20 +1,26 @@
-import { defineConfig, type Plugin, type ProxyOptions } from "vite";
+import { defineConfig, type Plugin, type ProxyOptions, type ViteDevServer, type PreviewServer } from "vite";
 import react from "@vitejs/plugin-react";
 import { proxyRejection, UPSTREAM_ORIGIN } from "./src/lib/proxy-policy";
 
 const apiPattern = "^/api(?:/|\\?|$)";
+const apiRoute = new RegExp(apiPattern);
 
 function localApiGuard(): Plugin {
-  function install(server: { middlewares: { use: (handler: import("vite").Connect.NextHandleFunction) => unknown } }, port: number) {
+  function install(server: ViteDevServer | PreviewServer, port: number) {
     server.middlewares.use((req, res, next) => {
-      if (!new RegExp(apiPattern).test(req.url ?? "")) return next();
+      if (!apiRoute.test(req.url ?? "")) return next();
       const rejection = proxyRejection(req.headers.host, req.headers.origin, port);
-      if (rejection) {
-        res.statusCode = rejection;
+      // Node may normalize duplicate Host headers; reject ambiguity explicitly.
+      const count = (name: string) => req.rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === name).length;
+      const status = count("host") !== 1 ? 421 : count("origin") > 1 ? 403 : rejection;
+      if (status) {
+        res.statusCode = status;
         res.setHeader("Cache-Control", "no-store");
         res.end("Local API proxy rejected the request.");
         return;
       }
+      // Only after validating the original Host and Origin, normalize for the fixed upstream.
+      if (req.headers.origin !== undefined) req.headers.origin = UPSTREAM_ORIGIN;
       next();
     });
   }
@@ -30,13 +36,7 @@ function apiProxy(): Record<string, ProxyOptions> {
     [apiPattern]: {
       target: UPSTREAM_ORIGIN,
       changeOrigin: true,
-      rewrite: (path) => path.replace(/^\/api/, ""),
-      configure(proxy) {
-        proxy.on("proxyReq", (proxyReq, req) => {
-          // The browser origin was validated by middleware before rewriting.
-          if (req.headers.origin !== undefined) proxyReq.setHeader("Origin", UPSTREAM_ORIGIN);
-        });
-      }
+      rewrite: (path) => path.replace(/^\/api/, "")
     }
   };
 }
