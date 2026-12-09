@@ -191,3 +191,8 @@ Futuro: prototipo navegable y claramente etiquetado.
 
 **Referencia técnica:** [src/main.rs](../src/main.rs) y [README.md](../README.md) del código inicial v0.1. Este brief conserva el alcance de la versión Word; cualquier cambio posterior del backend debe contrastarse con el contrato antes de implementar.
 
+
+
+### Actualización de integración MVP
+
+El catálogo GAP-011 sustituye la lista local y permite autenticar sin slug de prueba. El filtro se aplica a páginas cargadas; los metadatos se editan en el resumen. Los endpoints legacy de historial, ZIP y rollback permanecen. El transporte Vite elimina solo su prefijo /api, por lo que /api/api/v1/projects llega a /api/v1/projects. Se comprueban Host y Origin originales antes de reescribir al upstream fijo. El wireframe y flujo v0.1 anteriores se conservan como diseño histórico.

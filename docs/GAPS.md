@@ -52,3 +52,5 @@ Estados: PENDIENTE, IMPLEMENTADO / VALIDACIÓN PENDIENTE, CERRADO (evidencia reg
 
 
 - GAP-011 integrado en `main` mediante squash PR #9: `069221bfc31d92016eb549f916f0e7d78c77ab8b`. Validación WSL2 completa con alcance acotado; CI pre-merge verde (run `47994373189`). CI post-merge de `main`: run `47994795976`. GAP-013 permanece NO INICIADO por decisión del operador.
+
+- Integración MVP dashboard (PR #1): sustituir lista local por catálogo GAP-011 y validar navegador real en WSL2. Estado: implementación en revisión; no se ha cerrado ni iniciado trabajo separado de GAP-013.

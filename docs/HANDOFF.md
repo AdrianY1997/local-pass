@@ -85,3 +85,18 @@ GAP-010 ya está integrado en `main`. El servicio usa `/var/lib/local-paas/deplo
 - GAP-011: validación funcional WSL2 completa e integrado en `main` por squash PR #9; commit `069221b`.
 - CI del PR aprobada; CI post-merge registrada como run `47994795976`.
 - GAP-013: NO INICIADO. No existe rama, commit ni implementación de esa etapa. Detener el trabajo aquí.
+
+
+## Reanudación — integración del dashboard (PR #1)
+
+Se retoma el prototipo existente en `feat/dashboard-prototype` sobre `main` con GAP-011 integrado. Catálogo real, metadatos, proxy local y pruebas de cliente. CI y validación de navegador WSL2 pendientes; PR permanece Draft. No instalar ni modificar systemd por esta etapa. GAP-013 como trabajo separado permanece sin iniciar, conforme al alcance acordado.
+
+
+### WSL2 — dependencias del dashboard verificadas (2026-12-09)
+
+Worktree independiente `~/projects/local-paas-dashboard-test`; preservar `apps/` del checkout original. Node 22.23.5/npm 10.9.9. Commit `83394b2` subido: React Router DOM 7.18.7, Vitest 5.1.2 y lockfile. Operador confirmó npm ci, typecheck, lint, 25/25, build y auditorías completa/producción con 0 vulnerabilidades. CI de dashboard aprobada para ese commit. Se configura npm ci y auditoría en CI y se alinea engines.node con Vitest. Pendiente validar proxy real y navegador contra systemd; no arrancar otro backend en 8080/8081. PR #1 sigue Draft; GAP-013 separado sin iniciar.
+
+
+### Punto de control — validación real aprobada (2026-12-09)
+
+Código probado: `f8fcd19`. CI Dashboard 48246536695 y Rust 48246536804 success. Proxy HTTP 8/8, navegador lectura 8/8, escritura 16/16, recuperación 6/6; persistencia tras restart verificada en `dashboard-smoke-1796800493` (current `3eecefad-c988-44c6-930d-79fdea2b90dc`, dos releases, metadatos y timestamps idénticos, gateway v1). Ocho sitios en catálogo tras prueba. Rollback requirió refrescar caché. Backend recuperado por operador; no reinstalar. Ver revisión y pendientes en FRONTEND_IMPLEMENTATION.md y VALIDATION_LOG.md: resultado incierto de mutaciones, PATCH concurrente, caché, timeout, UI paginada/vacía y preview. No declarar esas pruebas completas. PR Draft; no merge ni tag sin decisión explícita. GAP-013 separado no iniciado.

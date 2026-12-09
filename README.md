@@ -14,7 +14,7 @@ Diseñado para Linux/WSL2 y pruebas locales de un solo administrador.
 - **GAP-005 integrado en main:** cuotas de 512 MiB/sitio y 10 GiB/host, reserva de 1 GiB, retención de hasta cinco releases, GC manual/automático y endpoints de uso. CI y WSL2 36/36, fmt/check/Clippy y smoke aprobados.
 - **GAP-010 integrado:** servicio systemd con usuario dedicado, credencial protegida, apagado graceful e instalador. CI y smoke completo de restart/stop/start y persistencia aprobados en WSL2.
 - **GAP-009 cerrado con alcance acotado:** Host allowlist, Origin same-origin, Bearer con `subtle`, rate limit y timeouts; CI 39/39 y `security-smoke.sh`, deploy/gateway y systemd validados en WSL2.
-- **No apto para Internet:** HTTP sin TLS, sin autenticación multiusuario, sin backups ni endurecimiento de producción. El rate limit actual es global y local, no distribuido. No abrir puertos del router/firewall. Los límites de almacenamiento son defaults fijos del prototipo. No ejecuta builds ni código de los ZIP. No hay Docker, GitHub, SSR ni dashboard todavía. No soporta fallback SPA, URLs de versiones públicas ni deploy previews aún.
+- **No apto para Internet:** HTTP sin TLS, sin autenticación multiusuario, sin backups ni endurecimiento de producción. El rate limit actual es global y local, no distribuido. No abrir puertos del router/firewall. Los límites de almacenamiento son defaults fijos del prototipo. No ejecuta builds ni código de los ZIP. No hay Docker, GitHub App ni SSR en el backend. El dashboard experimental se integra por separado. No soporta fallback SPA, URLs de versiones públicas ni deploy previews aún.
 
 ## WSL2 (Ubuntu)
 
@@ -84,6 +84,10 @@ data/catalog.sqlite3
 ```
 
 La activación cambia el puntero de forma atómica por petición, no por sesión de navegador. La implementación integrada en `main` aplica fsync ordenado, lock exclusivo del directorio de datos y recuperación fail-closed de staging/punteros temporales. GAP-005 añade cuotas y GC: 512 MiB por sitio, 10 GiB global, reserva de 1 GiB libre y retención de hasta cinco releases. GC preserva activa, pendiente y archivos abiertos por el gateway; los punteros ausentes o inválidos hacen que GC preserve todas las releases del sitio. El historial devuelve UUID ordenados lexicográficamente, no por fecha. El endurecimiento serializa operaciones administrativas de almacenamiento dentro de un único proceso, limita a cuatro las solicitudes administrativas admitidas simultáneamente (503 si se satura) y autentica antes de extraer el cuerpo. Aún gana la última activación efectiva; no hay garantía de orden de llegada. El gateway sirve releases inmutables. El GC toma un lease exclusivo coordinado con los leases de lectura del gateway. Para conservar el estado, copia `data/` con el servicio detenido. `.paas-token` es un secreto, no lo publiques en Git.
+
+## Dashboard experimental
+
+Consultar `apps/dashboard/README.md` para usar el dashboard local con el catálogo de GAP-011. Mantener Vite y API en loopback; integración manual pendiente.
 
 ## Próximo paso
 
