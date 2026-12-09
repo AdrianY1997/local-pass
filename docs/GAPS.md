@@ -1,29 +1,56 @@
 # GAPS — Registro de brechas
 
-Fecha: 2026-12-07. Alcance: auditoría de v0.1, endurecimiento inicial y preparación de CI previo a v0.2.0.
+Fecha: 2026-12-08. Alcance: auditoría de v0.1, endurecimiento inicial y preparación de CI previo a v0.2.0.
 
-Estados: PENDIENTE, IMPLEMENTADO / VALIDACIÓN PENDIENTE, CERRADO (evidencia registrada). Una revisión estática no sustituye pruebas ejecutadas.
+Estados: PENDIENTE, IMPLEMENTADO / VALIDACIÓN PENDIENTE, CERRADO (evidencia registrada), CERRADO CON ALCANCE ACOTADO. El threat model vigente está en [THREAT_MODEL.md](THREAT_MODEL.md). Una revisión estática no sustituye pruebas ejecutadas.
 
 | ID | Prioridad | Brecha | Estado | Criterio de cierre |
 |---|---|---|---|---|
 | GAP-001 | Alta | Autenticación después de extraer ZIP | CERRADO (pruebas locales) | Middleware previo a extracción; prueba con cuerpo sobredimensionado sin token devuelve 401 y no crea sitio. |
 | GAP-002 | Alta | Concurrencia de deploy/rollback/history y admisión ilimitada | CERRADO CON ALCANCE ACOTADO | Límite global de 4 solicitudes administrativas; mutex de almacenamiento por proceso; pruebas de saturación y dos deploys concurrentes. La cancelación/desconexión robusta y exclusión multiproceso quedan en GAP-004. |
 | GAP-003 | Media | Release huérfana al fallar activación | CERRADO (prueba local) | Si falla el reemplazo del puntero, se elimina la release no publicada; prueba de fallo inducido satisfactoria. Recuperación tras caída queda en GAP-004. |
-| GAP-004 | Alta | Sin fsync, recuperación ni exclusión multiproceso | PENDIENTE | Definir durabilidad, lock de proceso, recuperación de staging y releases tras reinicios, pruebas de fallo. |
-| GAP-005 | Alta | Sin cuotas acumuladas, retención ni GC | PENDIENTE | Límites por sitio/host, reserva de disco y GC que preserve releases en uso. |
-| GAP-006 | Alta | Cobertura ZIP y gateway insuficiente | PENDIENTE | Traversal, enlaces, duplicados, límites, CRC, HTTP, paths y cabeceras; pruebas de regresión y archivos grandes. |
-| GAP-007 | Media | Monolito sin módulos, configuración ni logs estructurados | PENDIENTE | Separar dominio, storage, API, gateway y servidor; configuración TOML; tracing sin secretos. |
-| GAP-008 | Media | Sin CI reproducible | CERRADO (CI verde) | Workflow Cargo fmt/check/test/clippy y smoke HTTP añadido. Tras corregir formato en 97557d4, la ejecución 47943181328 pasó todos los pasos. Reinicio y persistencia de datos quedan en GAP-004/010. |
-| GAP-009 | Alta | Seguridad local y de red incompleta | PENDIENTE | Timeouts, comparación de token, Host/DNS rebinding, separación de orígenes/cookies, TLS, rate limits, permisos y threat model. |
-| GAP-010 | Media | Sin servicio systemd y pruebas de recuperación | PENDIENTE | Unidad con usuario dedicado, secretos fuera del repositorio, arranque/parada/reinicio y smoke con datos persistentes. |
-| GAP-011 | Media | Sin catálogo global ni metadatos | PENDIENTE | Contrato de API versionado, SQLite, migraciones y compatibilidad frontend. |
+| GAP-004 | Alta | Sin fsync, recuperación ni exclusión multiproceso | CERRADO CON ALCANCE ACOTADO | `flock` exclusivo por directorio de datos; fsync de archivos, árbol de directorios, renombres de release y puntero; recuperación al arrancar de staging/punteros temporales; puntero activo validado y fail-closed sin fallback arbitrario. CI 22/22 y validación WSL2: smoke, segunda instancia rechazada, mismo `current` tras reinicio y gateway correcto. No incluye prueba de corte eléctrico ni fallo físico del almacenamiento. |
+| GAP-005 | Alta | Sin cuotas acumuladas, retención ni GC | CERRADO CON ALCANCE ACOTADO | 512 MiB por sitio, 10 GiB global, reserva de 1 GiB, retención de hasta 5 releases; GC manual y post-deploy; preserva activa, pendiente y releases bajo lease; /usage, /gc y HTTP 507. PR #5 integrado; CI y WSL2 36/36, fmt/check/Clippy y smoke aprobados. |
+| GAP-006 | Alta | Cobertura de seguridad ZIP y gateway | CERRADO CON ALCANCE ACOTADO | Regresiones para ZIP malformado, traversal, symlink, archivos especiales, colisión archivo/directorio, CRC, límites, Host y gateway; CI y WSL2 validados. Estrés de archivos grandes y semántica de nombres duplicados cubiertos en GAP-012 integrado en main mediante PR #4. |
+| GAP-007 | Media | Monolito sin módulos, configuración ni logs estructurados | CERRADO CON ALCANCE ACOTADO | PR #8 separa `config.rs`, `security.rs`, `archive.rs`, `storage.rs`, `api.rs`, `gateway.rs` y `observability.rs`; `main.rs` queda como bootstrap/estado compartido más pruebas. JSON tracing registra lifecycle, deploy, rollback, GC y fallos de storage sin tokens, credenciales ni cuerpos. CI 40/40, fmt/check/Clippy/build y validación WSL2 completa: GC, apagado graceful, recuperación, instalación systemd, deploy/history/rollback, restart, stop/start y persistencia de release/gateway. No incluye pruebas de corte eléctrico ni aptitud para exposición a Internet. |
+| GAP-008 | Media | Sin CI reproducible | CERRADO (GitHub Actions + WSL2) | Workflow Cargo fmt/check/test/clippy/build y smoke HTTP verde; validación manual del lote ZIP/gateway en WSL2 con 17/17 pruebas, Clippy sin warnings y smoke correcto. Reinicio y persistencia tras caída quedan en GAP-004/010. |
+| GAP-009 | Alta | Seguridad local y de red incompleta | CERRADO CON ALCANCE ACOTADO | API Host allowlist y Origin same-origin; Bearer con `subtle`; rate limit global 120/min + 4 en vuelo; timeout de body ZIP 60 s y dispatch gateway 10 s; gateway exige `:8081`; headers no-store/nosniff/no-referrer; threat model. CI 39/39 y WSL2 `security-smoke.sh`, `smoke.sh` y `systemd-smoke.sh` aprobados. TLS, timeout TCP/header y pruebas manuales de slow-upload quedan para ingress/producción: no exponer HTTP loopback a Internet. |
+| GAP-010 | Media | Sin servicio systemd y pruebas de recuperación | CERRADO CON ALCANCE ACOTADO | Unidad endurecida con usuario dedicado, credencial systemd fuera del entorno, SIGTERM graceful, instalador y smoke de restart/stop/start con persistencia. PR #6 integrado mediante squash `26dc31d`; CI [run 47969100931](https://github.com/AdrianY1997/local-pass/actions/runs/47969100931) verde y WSL2 confirmó `sudo bash scripts/systemd-smoke.sh`: usuario dedicado, deploy/auth/history/rejected archive/rollback, restart, stop/start, release y gateway persistentes. No demuestra resistencia a corte eléctrico ni disponibilidad 24/7 de WSL2. |
+| GAP-011 | Media | Sin catálogo global ni metadatos | CERRADO CON ALCANCE ACOTADO | Integrado en `main` mediante squash PR #9, commit `069221bfc31d92016eb549f916f0e7d78c77ab8b`. SQLite/SQLx, migración y API versionada `/api/v1/projects`. WSL2: fmt/check, 48/48 tests, Clippy, build release, smoke HTTP/seguridad, reconciliación legacy 6/6 sobre copia con SHA-256 intacto, backup verificable, instalación systemd y `systemd-smoke.sh` aprobados. Persistencia de catálogo y release confirmada tras restart y stop/start. CI pre-merge [run 47994373189](https://github.com/AdrianY1997/local-pass/actions/runs/47994373189) verde; CI post-merge [run 47994795976](https://github.com/AdrianY1997/local-pass/actions/runs/47994795976). No desplegar fuera de loopback. |
+| GAP-012 | Media | Falta prueba de carga ZIP y semántica de entradas duplicadas | CERRADO CON ALCANCE ACOTADO | Extracción streaming 3 MiB con buffer de 16 KiB; límite agregado; rechazo de nombres duplicados y cabeceras inconsistentes; preservación de release y limpieza de staging. PR #4 integrado; CI y WSL2 27/27, Clippy y smoke aprobados. |
 
 ## Evidencia existente
 
 - WSL2 Ubuntu 24.04.5: systemd running, Docker Engine operativo según docker version.
 - v0.1: cargo check, cargo test (2/2), smoke deploy/history/rejected archive/auth/rollback reportados OK por el operador.
-- Primer lote validado por el operador en Ubuntu-PaaS: cargo check --locked OK, cargo test --locked 7/7, cargo clippy --locked --all-targets --all-features OK. `cargo fmt --all` ejecutado. GitHub Actions 47943181328 pasó fmt/check/test/clippy/build y smoke con directorio temporal. Reinicio/persistencia manual en WSL2 aún pendientes.
+- Primer lote validado por el operador en Ubuntu-PaaS: cargo check --locked OK, cargo test --locked 7/7, Clippy OK y smoke HTTP OK; también se verificó reinicio del proceso conservando los datos.
+- Endurecimiento ZIP/gateway, PR #2: integrado en `main`; GitHub Actions verde y operador confirmó en WSL2 17/17 pruebas, Clippy con `-D warnings`, smoke y Host incorrecto rechazado. GAP-012 sigue pendiente.
+- GAP-004: PR #3 integrado en `main`; GitHub Actions verde (22/22), fmt/check/Clippy/build/smoke. WSL2: recovery log limpio, smoke `smoke-1796689475-5614`, segunda instancia rechazada por `flock`, `current=06e893f8-73b6-4891-9304-46b36ef66b29` conservado tras reinicio y gateway sirviendo `version-1`. Sin prueba de corte eléctrico.
 - El límite de cuatro es provisional y limita solicitudes administrativas, no conexiones TCP, tiempo de petición ni almacenamiento total. Una única instancia debe poseer el directorio de datos.
 - No exponer a Internet. El gateway aloja HTML/JS no confiable; no guardar secretos en dominios de apps ni otorgar privilegios a builds.
-- Frontend: prototipo independiente en apps/dashboard, rama feat/dashboard-prototype. No añade rutas ni dependencias Rust. CI frontend (typecheck/lint/tests/build) pasó en a4a6d35; validación manual contra API real pendiente.
 
+
+- GAP-012, PR #4 (`hardening/zip-streaming-duplicate-tests`): integrado en `main` mediante squash merge `5351b8dede1841b21971217906002a23b2b4a362`; `zip 9.0.5` fijado en Cargo.lock. CI [run 47958251582](https://github.com/AdrianY1997/local-pass/actions/runs/47958251582) verde. WSL2: fmt/check, 27/27 tests, Clippy con `-D warnings` y `scripts/smoke.sh` correctos (`smoke-1796691269-8512`). GAP-012 cerrado con alcance acotado.
+
+- GAP-005, PR #5 (`hardening/storage-quotas-gc`): integrado mediante squash `bd8965ce8385155f47dd088f05ea3e5af5d11cb4`. CI [run 47962210747](https://github.com/AdrianY1997/local-pass/actions/runs/47962210747) verde. WSL2 confirmó fmt/check/Clippy, 36/36 tests, `/usage`, `/gc` y smoke. GC informó 0 eliminaciones porque no había releases fuera de cuota/retención.
+
+- GAP-010, PR #6 (`feat/systemd-service`): integrado mediante squash `26dc31d370d6d189ce99f54a9474dedbc1bd0c7a`. CI [run 47969100931](https://github.com/AdrianY1997/local-pass/actions/runs/47969100931) y prueba WSL2 aprobadas. Salida: `OK: dedicated user, systemd restart, stop/start and release persistence (smoke-1796696501-16319)`.
+
+- GAP-009, PR #7 (`hardening/network-security`): CI [run 47972085918](https://github.com/AdrianY1997/local-pass/actions/runs/47972085918) verde (39/39 tests, fmt/check/Clippy/build, systemd unit validation, deployment smoke y HTTP security smoke). WSL2 del operador: `security-smoke.sh` confirmó Host inválido 421, Origin externo 403, same-origin 200, Bearer inválido 401 y válido 200; `smoke.sh` confirmó deploy, historial, rechazo de ZIP, auth, rollback y gateway; `systemd-smoke.sh` confirmó usuario dedicado, restart, stop/start y persistencia (`smoke-1796697324-1373`). Estado final `active (running)`. Cierre acotado al servicio local; TLS, timeout TCP/header y pruebas manuales de slow-upload quedan pendientes antes de cualquier ingress. No exponer HTTP loopback a Internet.
+
+- GAP-007, PR #8 (`refactor/gap-007-modules-config-tracing`): módulos `config.rs`, `security.rs`, `archive.rs`, `storage.rs`, `api.rs`, `gateway.rs` y `observability.rs`; `main.rs` queda como bootstrap, estado compartido y pruebas. `tracing` escribe JSON con eventos de arranque/recuperación, deploy, rollback, GC y errores de storage; no se registran tokens, credenciales ni cuerpos HTTP. Se preservaron las 40 pruebas existentes y los límites ZIP, middleware, recuperación, cuotas/GC, systemd y rutas. CI [run 47979024705](https://github.com/AdrianY1997/local-pass/actions/runs/47979024705) verde: fmt/check, 40/40 tests, Clippy `-D warnings`, build, validación systemd y smoke deploy/security. WSL2 del operador: `cargo build --release --locked`, instalación systemd, health y autenticación de `/usage`; smoke de despliegue/seguridad, GC (`storage.gc.completed`), eventos JSON de lifecycle/deploy/rollback, `process.stopped` tras Ctrl+C y recuperación con el mismo directorio temporal. `sudo bash scripts/systemd-smoke.sh` aprobado: usuario dedicado, deploy, historial, ZIP rechazado, auth, rollback, restart, stop/start y persistencia del release y gateway (`smoke-1796702678-441`). Un primer intento coincidió con un servidor manual que aún ocupaba 8080/8081; se detuvo esa instancia y la repetición terminó correctamente. GAP-007 cerrado con alcance acotado; no incluye corte eléctrico, fallo físico de disco ni aptitud para exposición a Internet.
+
+
+
+
+
+
+
+
+
+- GAP-011 — estado final al 2026-12-08: validación funcional WSL2 completa (48/48 tests, fmt/check/Clippy/build, smoke HTTP/seguridad, importación legacy 6/6 sin cambios SHA-256, backup verificable, instalación systemd y persistencia SQLite/release tras restart y stop/start). CI [run 47993598816](https://github.com/AdrianY1997/local-pass/actions/runs/47993598816) verde para HEAD `cca7bd6`. PR #9 listo para revisión, sin aprobación registrada y sin merge. GAP-013 no iniciado; detener el trabajo aquí.
+
+
+- GAP-011 integrado en `main` mediante squash PR #9: `069221bfc31d92016eb549f916f0e7d78c77ab8b`. Validación WSL2 completa con alcance acotado; CI pre-merge verde (run `47994373189`). CI post-merge de `main`: run `47994795976`. GAP-013 permanece NO INICIADO por decisión del operador.
+
+- Integración MVP dashboard (PR #1): sustituir lista local por catálogo GAP-011 y validar navegador real en WSL2. Estado: implementación en revisión; no se ha cerrado ni iniciado trabajo separado de GAP-013.

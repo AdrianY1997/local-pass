@@ -9,12 +9,11 @@ import {
   BrowserRouter, Link, Navigate, NavLink, Outlet, Route, Routes,
   useLocation, useNavigate, useParams
 } from "react-router-dom";
-import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ApiError, createApi, errorMessage, isNotFound, isUnauthorized,
-  sitePublicUrl, type DeploymentHistory
+  sitePublicUrl, type DeploymentHistory, type Project
 } from "./lib/api";
-import { readKnownSites, writeKnownSites } from "./lib/sites";
 import { formatBytes, isValidSiteName, shortId, zipValidationMessage } from "./lib/validation";
 
 type Theme = "light" | "dark";
@@ -22,9 +21,6 @@ type SessionContextValue = {
   token: string;
   setToken: (value: string) => void;
   api: ReturnType<typeof createApi>;
-  knownSites: string[];
-  addKnownSite: (site: string) => void;
-  removeKnownSite: (site: string) => void;
 };
 type ThemeContextValue = {
   theme: Theme;
@@ -57,33 +53,11 @@ function useTheme(): ThemeContextValue {
 
 function SessionProvider({ children }: { children: ReactNode }) {
   const [token, setToken] = useState("");
-  const [knownSites, setKnownSites] = useState<string[]>(readKnownSites);
-
-  const addKnownSite = useCallback((site: string) => {
-    if (!isValidSiteName(site)) return;
-    setKnownSites((current) => {
-      const next = [site, ...current.filter((item) => item !== site)].slice(0, 100);
-      writeKnownSites(next);
-      return next;
-    });
-  }, []);
-
-  const removeKnownSite = useCallback((site: string) => {
-    setKnownSites((current) => {
-      const next = current.filter((item) => item !== site);
-      writeKnownSites(next);
-      return next;
-    });
-  }, []);
-
   const value = useMemo(() => ({
     token,
     setToken,
-    api: createApi(token),
-    knownSites,
-    addKnownSite,
-    removeKnownSite
-  }), [token, knownSites, addKnownSite, removeKnownSite]);
+    api: createApi(token)
+  }), [token]);
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
@@ -150,11 +124,10 @@ function RequireSession() {
 }
 
 function LoginPage() {
-  const { setToken, addKnownSite } = useSession();
+  const { setToken } = useSession();
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const [tokenInput, setTokenInput] = useState("");
-  const [probeSite, setProbeSite] = useState("demo");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [showToken, setShowToken] = useState(false);
@@ -164,14 +137,9 @@ function LoginPage() {
     setError("");
 
     const candidateToken = tokenInput.trim();
-    const candidateSite = probeSite.trim();
 
-    if (candidateToken.length < 32) {
-      setError("El token debe tener al menos 32 caracteres.");
-      return;
-    }
-    if (!isValidSiteName(candidateSite)) {
-      setError("Usa un nombre de sitio válido para comprobar la autorización.");
+    if (!/^[a-zA-Z0-9]{32,128}$/.test(candidateToken)) {
+      setError("El token debe tener entre 32 y 128 caracteres ASCII alfanuméricos.");
       return;
     }
 
@@ -181,17 +149,9 @@ function LoginPage() {
       const health = await candidateApi.health();
       if (health.status !== "ok") throw new Error("La API respondió con un estado inesperado.");
 
-      let siteExists = false;
-      try {
-        await candidateApi.history(candidateSite);
-        siteExists = true;
-      } catch (requestError) {
-        // History is authenticated before the backend checks whether the site exists.
-        if (!isNotFound(requestError)) throw requestError;
-      }
-
+      await candidateApi.listProjects(null, 1);
+      queryClient.clear();
       setToken(candidateToken);
-      if (siteExists) addKnownSite(candidateSite);
       navigate("/", { replace: true });
     } catch (requestError) {
       if (isUnauthorized(requestError)) {
@@ -251,17 +211,7 @@ function LoginPage() {
             </div>
             <div className="field-hint">El token permanece únicamente en la memoria de esta pestaña. No se guarda en el navegador.</div>
 
-            <label className="field-label" htmlFor="probe-site">Sitio para comprobar autorización</label>
-            <input
-              id="probe-site"
-              value={probeSite}
-              onChange={(event) => setProbeSite(event.target.value)}
-              placeholder="demo"
-              autoComplete="off"
-              spellCheck={false}
-              required
-            />
-            <div className="field-hint">Se consulta el historial. Un 404 significa que el token fue aceptado, pero ese sitio aún no existe.</div>
+            <div className="field-hint">La autorización se verifica consultando el catálogo real, incluso si no hay proyectos.</div>
 
             {error && <InlineAlert tone="error">{error}</InlineAlert>}
             <button className="button button-primary button-block" type="submit" disabled={busy}>
@@ -381,8 +331,27 @@ function AppShell() {
   );
 }
 
+function useProjects() {
+  const { api } = useSession();
+  return useInfiniteQuery({
+    queryKey: ["projects"],
+    initialPageParam: null as string | null,
+    queryFn: ({ pageParam }) => api.listProjects(pageParam),
+    getNextPageParam: (page) => page.pagination.next_cursor ?? undefined,
+    retry: false
+  });
+}
+
+function CatalogError({ error, retry }: { error: unknown; retry: () => void }) {
+  return <InlineAlert tone={isUnauthorized(error) ? "error" : "warning"}>
+    <div className="alert-content"><strong>No se pudo consultar el catálogo</strong><span>{errorMessage(error)}</span><button className="text-button" onClick={retry}><RefreshCw size={14} /> Reintentar consulta</button></div>
+  </InlineAlert>;
+}
+
 function DashboardPage() {
-  const { api, knownSites, addKnownSite } = useSession();
+  const { api } = useSession();
+  const catalog = useProjects();
+  const projects = catalog.data?.pages.flatMap((page) => page.items) ?? [];
   const navigate = useNavigate();
   const health = useQuery({ queryKey: ["health"], queryFn: api.health, retry: false });
   const [siteInput, setSiteInput] = useState("");
@@ -395,7 +364,6 @@ function DashboardPage() {
       setSiteError("Usa minúsculas, números y guiones; de 1 a 63 caracteres.");
       return;
     }
-    addKnownSite(site);
     navigate("/projects/" + encodeURIComponent(site));
   }
 
@@ -432,9 +400,9 @@ function DashboardPage() {
           <div className="stat-foot">{health.isSuccess ? "GET /health · respuesta correcta" : "GET /health · consulta el servidor"}</div>
         </div>
         <div className="stat-card">
-          <div className="stat-card-top"><span className="stat-icon stat-icon-blue"><FolderKanban size={18} /></span><span className="stat-label">Sitios guardados</span></div>
-          <div className="stat-value">{knownSites.length}</div>
-          <div className="stat-foot">Nombres guardados en este navegador</div>
+          <div className="stat-card-top"><span className="stat-icon stat-icon-blue"><FolderKanban size={18} /></span><span className="stat-label">Proyectos consultados</span></div>
+          <div className="stat-value">{catalog.isError || catalog.isPending ? "—" : projects.length + (catalog.hasNextPage ? "+" : "")}</div>
+          <div className="stat-foot">Catálogo del servidor · páginas consultadas</div>
         </div>
         <div className="stat-card">
           <div className="stat-card-top"><span className="stat-icon stat-icon-violet"><Server size={18} /></span><span className="stat-label">Recursos del host</span><span className="demo-tag">FUTURO</span></div>
@@ -446,16 +414,18 @@ function DashboardPage() {
       <section className="content-grid dashboard-grid">
         <div className="panel">
           <div className="panel-heading">
-            <div><h3>Sitios conocidos</h3><p>Acceso local; no representa un catálogo global del servidor.</p></div>
+            <div><h3>Proyectos del servidor</h3><p>Datos consultados en el catálogo SQLite.</p></div>
             <Link to="/projects" className="text-link">Ver todos <ArrowUpRight size={14} /></Link>
           </div>
-          {knownSites.length === 0 ? (
-            <EmptyState icon={<FolderKanban size={22} />} title="Todavía no has guardado sitios" description="Abre un sitio por nombre o publica el primer ZIP para empezar." action={<Link to="/projects" className="button button-secondary button-small"><Plus size={15} /> Abrir sitio</Link>} />
-          ) : (
-            <div className="site-list">
-              {knownSites.slice(0, 5).map((site) => <SiteListItem key={site} site={site} onOpen={() => navigate("/projects/" + encodeURIComponent(site))} />)}
-            </div>
-          )}
+          {catalog.isPending ? <LoadingPanel label="Consultando catálogo…" /> :
+            catalog.isError ? <CatalogError error={catalog.error} retry={() => void catalog.refetch()} /> :
+            projects.length === 0 ? (
+              <EmptyState icon={<FolderKanban size={22} />} title="Todavía no hay proyectos" description="Publica el primer ZIP para empezar." action={<Link to="/projects" className="button button-secondary button-small"><Plus size={15} /> Abrir sitio</Link>} />
+            ) : (
+              <div className="site-list">
+                {projects.slice(0, 5).map((project) => <SiteListItem key={project.slug} project={project} onOpen={() => navigate("/projects/" + encodeURIComponent(project.slug))} />)}
+              </div>
+            )}
         </div>
 
         <div className="panel quick-open-panel">
@@ -466,7 +436,7 @@ function DashboardPage() {
             {siteError && <span className="field-error">{siteError}</span>}
             <button type="submit" className="button button-primary button-block"><ArrowUpRight size={16} /> Abrir proyecto</button>
           </form>
-          <div className="info-note"><CircleAlert size={15} /><span>El backend v0.1 no dispone de listado global. El nombre se consulta directamente.</span></div>
+          <div className="info-note"><CircleAlert size={15} /><span>También puedes abrir un nombre nuevo para publicar su primer ZIP.</span></div>
         </div>
       </section>
       <div className="footer-note"><ShieldCheck size={14} /> Los estados se consultan a la API real. Las métricas no disponibles no se estiman.</div>
@@ -475,7 +445,8 @@ function DashboardPage() {
 }
 
 function ProjectsPage() {
-  const { knownSites, addKnownSite, removeKnownSite } = useSession();
+  const catalog = useProjects();
+  const projects = catalog.data?.pages.flatMap((page) => page.items) ?? [];
   const navigate = useNavigate();
   const [siteInput, setSiteInput] = useState("");
   const [error, setError] = useState("");
@@ -488,11 +459,11 @@ function ProjectsPage() {
       setError("Nombre no válido. Usa de 1 a 63 caracteres: a-z, 0-9 y guiones internos.");
       return;
     }
-    addKnownSite(site);
     navigate("/projects/" + encodeURIComponent(site));
   }
 
-  const filteredSites = knownSites.filter((site) => site.includes(search.trim().toLowerCase()));
+  const term = search.trim().toLowerCase();
+  const filteredProjects = projects.filter((project) => [project.slug, project.display_name, project.description].some((value) => value?.toLowerCase().includes(term)));
 
   return (
     <div className="page-stack">
@@ -508,52 +479,48 @@ function ProjectsPage() {
         </form>
       </div>
       <div className="section-heading-row">
-        <div><h3>Lista local</h3><p>Solo nombres guardados en este navegador, no un listado del servidor.</p></div>
+        <div><h3>Catálogo global</h3><p>El filtro se aplica a las páginas cargadas.</p></div>
         <div className="search-box"><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Filtrar sitios…" aria-label="Filtrar sitios" /><span>/</span></div>
       </div>
-      {filteredSites.length === 0 ? (
-        <EmptyState icon={<FolderKanban size={23} />} title={knownSites.length ? "No hay coincidencias" : "No hay sitios guardados"} description={knownSites.length ? "Prueba con otro término." : "Introduce el nombre de un sitio arriba. Si aún no existe, podrás publicar el primer ZIP."} />
-      ) : (
-        <div className="project-card-grid">
-          {filteredSites.map((site) => <ProjectCard key={site} site={site} onOpen={() => navigate("/projects/" + encodeURIComponent(site))} onRemove={() => removeKnownSite(site)} />)}
-        </div>
-      )}
-      <div className="info-note wide-note"><CircleAlert size={15} /><span>El servidor no expone un endpoint para descubrir sitios. Puedes abrir un sitio escribiendo su nombre; el historial confirmará si existe.</span></div>
+      {catalog.isPending ? <LoadingPanel label="Consultando catálogo…" /> :
+        catalog.isError && !catalog.isFetchNextPageError ? <CatalogError error={catalog.error} retry={() => void catalog.refetch()} /> :
+        filteredProjects.length === 0 ? (
+          <EmptyState icon={<FolderKanban size={23} />} title={projects.length ? "No hay coincidencias en las páginas cargadas" : "No hay proyectos"} description={projects.length ? "Cambia el filtro o carga más proyectos." : "Abre un nombre para publicar el primer ZIP."} />
+        ) : (
+          <div className="project-card-grid">
+            {filteredProjects.map((project) => <ProjectCard key={project.slug} project={project} onOpen={() => navigate("/projects/" + encodeURIComponent(project.slug))} />)}
+          </div>
+        )}
+      {catalog.isFetchNextPageError && <CatalogError error={catalog.error} retry={() => void catalog.fetchNextPage()} />}
+      <div className="section-heading-row">
+        <span>{projects.length} proyectos consultados</span>
+        <button className="button button-secondary button-small" disabled={catalog.isFetching} onClick={() => void catalog.refetch()}><RefreshCw size={15} /> Actualizar</button>
+        {catalog.hasNextPage && <button className="button button-primary button-small" disabled={catalog.isFetching} onClick={() => void catalog.fetchNextPage()}>{catalog.isFetchingNextPage ? "Cargando…" : "Cargar más"}</button>}
+      </div>
     </div>
   );
 }
 
-function ProjectCard({ site, onOpen, onRemove }: { site: string; onOpen: () => void; onRemove: () => void }) {
-  const { api } = useSession();
-  const history = useQuery({ queryKey: ["history", site], queryFn: () => api.history(site), retry: false });
+function ProjectCard({ project, onOpen }: { project: Project; onOpen: () => void }) {
   return (
     <article className="project-card">
-      <div className="project-card-top">
-        <div className="project-avatar"><Code2 size={18} /></div>
-        <button className="icon-button subtle-icon" onClick={onRemove} aria-label={"Quitar " + site + " de la lista local"} title="Quitar de la lista local"><X size={16} /></button>
-      </div>
-      <h3>{site}</h3>
-      <p className="project-card-url">{sitePublicUrl(site)}</p>
-      <div className="project-card-status">
-        {history.isLoading ? <><span className="status-dot status-dot-neutral" /> Consultando historial</> :
-          history.isSuccess ? <><span className="status-dot status-dot-success" /> Publicación activa</> :
-          isNotFound(history.error) ? <><span className="status-dot status-dot-neutral" /> Sin publicación</> :
-          isUnauthorized(history.error) ? <><span className="status-dot status-dot-danger" /> Token no válido</> :
-          <><span className="status-dot status-dot-warning" /> No se pudo consultar</>}
-      </div>
+      <div className="project-card-top"><div className="project-avatar"><Code2 size={18} /></div></div>
+      <h3>{project.display_name || project.slug}</h3>
+      <p className="project-card-url">{project.slug}</p>
+      {project.description && <p>{project.description}</p>}
+      <div className="project-card-status"><span className={"status-dot " + (project.status === "active" ? "status-dot-success" : "status-dot-neutral")} />{project.status === "active" ? "Publicación activa" : "Sin publicación activa"}</div>
+      <p>{project.release_count} versiones · {formatBytes(project.used_bytes)}</p>
       <button className="button button-secondary button-block" onClick={onOpen}>Abrir proyecto <ArrowUpRight size={15} /></button>
     </article>
   );
 }
 
-function SiteListItem({ site, onOpen }: { site: string; onOpen: () => void }) {
-  const { api } = useSession();
-  const history = useQuery({ queryKey: ["history", site], queryFn: () => api.history(site), retry: false });
+function SiteListItem({ project, onOpen }: { project: Project; onOpen: () => void }) {
   return (
     <button className="site-list-item" onClick={onOpen}>
       <div className="site-list-icon"><Code2 size={16} /></div>
-      <div className="site-list-copy"><strong>{site}</strong><span>{history.isSuccess ? "Versión " + shortId(history.data.current, 6) : history.isLoading ? "Consultando…" : isNotFound(history.error) ? "Aún sin publicación" : "Estado no disponible"}</span></div>
-      <span className="site-list-state">{history.isSuccess ? <span className="status-dot status-dot-success" /> : <span className="status-dot status-dot-neutral" />}<ArrowUpRight size={15} /></span>
+      <div className="site-list-copy"><strong>{project.display_name || project.slug}</strong><span>{project.current_release ? "Versión " + shortId(project.current_release, 6) : "Sin publicación activa"}</span></div>
+      <span className="site-list-state"><span className={"status-dot " + (project.status === "active" ? "status-dot-success" : "status-dot-neutral")} /><ArrowUpRight size={15} /></span>
     </button>
   );
 }
@@ -571,6 +538,13 @@ function ProjectPage() {
   const [rollbackError, setRollbackError] = useState("");
   const [selectedRelease, setSelectedRelease] = useState<string | null>(null);
   const isDeployments = location.pathname.endsWith("/deployments");
+  const catalogProject = useQuery({
+    queryKey: ["project", site],
+    queryFn: () => api.getProject(site),
+    enabled: isValidSiteName(site),
+    retry: false
+  });
+  const project = catalogProject.isSuccess ? catalogProject.data.project : undefined;
   const history = useQuery({
     queryKey: ["history", site],
     queryFn: () => api.history(site),
@@ -579,7 +553,12 @@ function ProjectPage() {
   });
 
   async function refreshHistory() {
-    await queryClient.invalidateQueries({ queryKey: ["history", site] });
+    // Do not refetch all loaded pages during a deployment; reset the catalog to page one.
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["history", site] }),
+      queryClient.invalidateQueries({ queryKey: ["project", site] }),
+      queryClient.resetQueries({ queryKey: ["projects"] })
+    ]);
   }
 
   async function performRollback() {
@@ -588,7 +567,7 @@ function ProjectPage() {
     setRollbackError("");
     try {
       await api.rollback(site, rollbackTarget);
-      await queryClient.invalidateQueries({ queryKey: ["history", site] });
+      await refreshHistory();
       setNotice("La publicación activa se actualizó al identificador seleccionado.");
       setRollbackTarget(null);
       setSelectedRelease(null);
@@ -606,8 +585,8 @@ function ProjectPage() {
     <div className="page-stack">
       <PageHeader
         eyebrow="PROYECTO"
-        title={site || "Sitio"}
-        description="Publicación estática · API v0.1"
+        title={project?.display_name || site || "Sitio"}
+        description="Publicación estática · Catálogo de proyectos"
         back={<Link to="/projects" className="back-link"><ArrowLeft size={15} /> Proyectos</Link>}
         action={<button className="button button-primary" onClick={() => { setNotice(""); setDeployOpen(true); }} disabled={!isValidSiteName(site)}><Upload size={16} /> Desplegar ZIP</button>}
       />
@@ -616,12 +595,12 @@ function ProjectPage() {
       ) : (
         <>
           <div className="project-summary-bar">
-            <div className="project-summary-site"><div className="project-avatar large"><Code2 size={19} /></div><div><strong>{site}</strong><a href={publicUrl} target="_blank" rel="noreferrer">{publicUrl} <ExternalLink size={12} /></a></div></div>
+            <div className="project-summary-site"><div className="project-avatar large"><Code2 size={19} /></div><div><strong>{site}</strong>{project?.status === "active" && <a href={publicUrl} target="_blank" rel="noreferrer">{publicUrl} <ExternalLink size={12} /></a>}</div></div>
             <div className="project-summary-status">
-              {history.isLoading ? <span className="soft-badge"><span className="spinner small-spinner" /> Consultando</span> :
-                history.isSuccess ? <span className="status-badge status-active"><span className="status-dot status-dot-success" /> Publicación activa</span> :
-                isNotFound(history.error) ? <span className="status-badge status-neutral"><span className="status-dot status-dot-neutral" /> Sin publicación</span> :
-                isUnauthorized(history.error) ? <span className="status-badge status-danger"><span className="status-dot status-dot-danger" /> No autorizado</span> :
+              {catalogProject.isPending ? <span className="soft-badge"><span className="spinner small-spinner" /> Consultando</span> :
+                project?.status === "active" ? <span className="status-badge status-active"><span className="status-dot status-dot-success" /> Publicación activa</span> :
+                (project?.status === "offline" || isNotFound(catalogProject.error)) ? <span className="status-badge status-neutral"><span className="status-dot status-dot-neutral" /> Sin publicación</span> :
+                isUnauthorized(catalogProject.error) ? <span className="status-badge status-danger"><span className="status-dot status-dot-danger" /> No autorizado</span> :
                 <span className="status-badge status-warning"><span className="status-dot status-dot-warning" /> Estado desconocido</span>}
             </div>
           </div>
@@ -633,10 +612,15 @@ function ProjectPage() {
           </div>
 
           {notice && <InlineAlert tone="success" onClose={() => setNotice("")}>{notice}</InlineAlert>}
+          {catalogProject.isError && !isNotFound(catalogProject.error) && <CatalogError error={catalogProject.error} retry={() => void catalogProject.refetch()} />}
+          {project && !isDeployments && <ProjectMetadata key={project.slug} project={project} onSaved={async () => {
+            await queryClient.invalidateQueries({ queryKey: ["project", site] });
+            await queryClient.resetQueries({ queryKey: ["projects"] });
+          }} />}
 
           {history.isLoading && <LoadingPanel label="Consultando el historial del sitio…" />}
           {history.isError && isNotFound(history.error) && (
-            <EmptyState icon={<CloudUpload size={24} />} title="Este sitio todavía no tiene una publicación" description="Publica un ZIP con index.html en la raíz para crear la primera versión. El servidor verificará los límites del archivo." action={<button className="button button-primary" onClick={() => setDeployOpen(true)}><Upload size={16} /> Publicar primer ZIP</button>} />
+            <EmptyState icon={<CloudUpload size={24} />} title={project?.status === "offline" ? "El proyecto está sin publicación activa" : "Este sitio todavía no tiene una publicación"} description="Publica un ZIP con index.html en la raíz. El servidor verificará los límites del archivo." action={<button className="button button-primary" onClick={() => setDeployOpen(true)}><Upload size={16} /> Publicar primer ZIP</button>} />
           )}
           {history.isError && !isNotFound(history.error) && (
             <InlineAlert tone={isUnauthorized(history.error) ? "error" : "warning"}>
@@ -684,6 +668,54 @@ function ProjectPage() {
       )}
     </div>
   );
+}
+
+function ProjectMetadata({ project, onSaved }: { project: Project; onSaved: () => Promise<void> }) {
+  const { api } = useSession();
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  function startEditing() {
+    setName(project.display_name ?? "");
+    setDescription(project.description ?? "");
+    setError("");
+    setSaved(false);
+    setEditing(true);
+  }
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api.updateProject(project.slug, { display_name: name, description });
+      setEditing(false);
+      setSaved(true);
+      await onSaved();
+    } catch (err) {
+      setError(errorMessage(err) + " Consulta el proyecto antes de volver a guardar.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <section className="panel">
+    <div className="panel-heading"><div><h3>Datos del proyecto</h3><p>{project.slug} · {project.release_count} versiones · {formatBytes(project.used_bytes)}</p></div>
+      {!editing && <button className="button button-secondary button-small" onClick={startEditing}>Editar metadatos</button>}
+    </div>
+    {saved && <InlineAlert tone="success" onClose={() => setSaved(false)}>Metadatos guardados.</InlineAlert>}
+    {editing ? <form className="form-stack" onSubmit={save}>
+      <label className="field-label" htmlFor="display-name">Nombre visible</label>
+      <input id="display-name" value={name} maxLength={80} onChange={(event) => setName(event.target.value)} disabled={busy} />
+      <label className="field-label" htmlFor="project-description">Descripción</label>
+      <textarea id="project-description" value={description} maxLength={500} onChange={(event) => setDescription(event.target.value)} disabled={busy} rows={3} />
+      <p className="field-hint">Deja un campo vacío para limpiarlo. El slug no cambia.</p>
+      {error && <InlineAlert tone="error">{error}</InlineAlert>}
+      <div className="table-actions"><button type="button" className="button button-secondary" disabled={busy} onClick={() => setEditing(false)}>Cancelar</button><button type="submit" className="button button-primary" disabled={busy}>{busy ? "Guardando…" : "Guardar"}</button></div>
+    </form> : <p>{project.description || "Sin descripción."}</p>}
+  </section>;
 }
 
 function ProjectOverview({

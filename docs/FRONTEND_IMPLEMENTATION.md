@@ -50,3 +50,8 @@ Después probar manualmente contra el backend real: token válido/incorrecto, si
 ## Diseño futuro
 
 Integraciones GitHub/webhooks, infraestructura/telemetría, dominios/TLS, variables/secretos, logs, runtime y equipos son solo vistas anticipadas. Requieren contratos y controles de seguridad backend antes de implementar acciones.
+
+
+## Integración con GAP-011 — nueva etapa del PR #1
+
+El catálogo remoto sustituye la lista local; no se hace una solicitud de historial por cada tarjeta. Listado paginado, filtro de páginas cargadas, detalle y PATCH de nombre/descripción. Login mediante catálogo autenticado, incluso vacío. Deploy/rollback refrescan detalle, historial y listado. El proxy fija el destino loopback y comprueba Host/Origin antes de reescribirlos; el prefijo /api de transporte se elimina exactamente una vez. No se modifican Rust ni sus protecciones. Se añaden pruebas del cliente API y política del proxy. CI y validación manual WSL2 pendientes para esta revisión. La sección inicial documenta el prototipo histórico, no el estado actual.

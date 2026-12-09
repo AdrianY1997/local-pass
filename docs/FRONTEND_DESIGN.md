@@ -141,7 +141,7 @@ Español inicial, preparado para inglés mediante i18n; texto técnico claro y b
 
 ## 6. Integración técnica y entrega
 
-La interfaz debe poder conectarse a Rust sin reescribir su capa de presentación. Contrato de referencia: código inicial v0.1, no una promesa de endpoints futuros.
+La interfaz debe poder conectarse a Rust sin reescribir su capa de presentación. Se conservan los endpoints legacy v0.1 y se añade un contrato versionado `/api/v1` para el catálogo de proyectos.
 
 | API v0.1 | Contrato disponible |
 |---|---|
@@ -149,14 +149,27 @@ La interfaz debe poder conectarse a Rust sin reescribir su capa de presentación
 | `POST /sites/{site}/deployments` | Bearer; Content-Type: application/zip; body binario → `{site, release, url}`. |
 | `GET /sites/{site}/deployments` | Bearer → `{site, current, releases: string[]}`. UUID ordenados lexicográficamente, no por fecha. |
 | `POST /sites/{site}/rollback/{id}` | Bearer → `{site, current}`. id = UUID canónico. |
+| `GET /usage` | Bearer → `{host_used_bytes, host_quota_bytes, free_bytes, reserved_free_bytes, max_site_storage_bytes, max_retained_releases, sites[]}`. |
+| `POST /gc` | Bearer → `{removed_releases, freed_bytes, host_used_bytes, host_quota_bytes, host_over_quota, over_quota_sites[]}`. |
 
-API: `127.0.0.1:8080`; gateway: `http://{site}.localhost:8081/`. Nombre de sitio: 1–63 caracteres ASCII minúsculos, números y guiones; sin guion inicial/final. Respuestas de error pueden ser texto plano, no siempre JSON.
+### Catálogo versionado — GAP-011
+
+| Método | Ruta | Contrato |
+|---|---|---|
+| `GET` | `/api/v1/projects?limit=25&cursor=slug` | Bearer → `{items: Project[], pagination: {limit, next_cursor}}`. Orden lexicográfico estable por slug; límite por defecto 25, máximo 100. |
+| `GET` | `/api/v1/projects/{slug}` | Bearer → `{project: Project}`; 404 si no está en el catálogo. |
+| `PATCH` | `/api/v1/projects/{slug}` | Bearer + JSON parcial `{display_name?, description?}` → `{project: Project}`. Enviar cadena vacía para limpiar un campo. |
+
+`Project` contiene `slug`, `display_name`, `description`, `created_at_unix_ms`, `updated_at_unix_ms`, `status` (`active` o `offline`), `current_release`, `release_count`, `used_bytes` y `url` (null si no hay release activa). Las marcas de tiempo son milisegundos Unix. El estado, la release activa y el uso se calculan desde el filesystem; SQLite almacena el catálogo y los metadatos.
+
+
+API: `127.0.0.1:8080`; gateway: `http://{site}.localhost:8081/`. La API `/usage` y la acción `/gc` forman parte del lote GAP-005; el dashboard puede mostrar bytes usados/cuota y ofrecer “Ejecutar limpieza” con confirmación. Nombre de sitio: 1–63 caracteres ASCII minúsculos, números y guiones; sin guion inicial/final. La paginación del catálogo usa cursor de slug, no offsets. Respuestas de error pueden ser texto plano, no siempre JSON.
 
 ### Implementación propuesta
 
 React + TypeScript + Vite; React Router; TanStack Query para caché y estados de red; Tailwind CSS y componentes accesibles como Radix/shadcn (opciones, no dependencias obligatorias). Estructura por features, cliente API tipado y validación de respuestas; adaptadores real y mock separados. Proxy de desarrollo mismo origen hacia Rust (sin CORS abierto); para producción acordar gateway y sesión segura.
 
-El token se introduce manualmente y se mantiene solo en memoria durante el MVP; nunca en código, URL, localStorage, logs ni fixtures. No existe endpoint de listado de sitios, creación separada, login de usuarios, métricas, timestamps ni SSE. Abrir sitios por nombre; opcionalmente guardar solo nombres no sensibles en el navegador, identificados como lista local. No usar datos de ejemplo en modo real.
+El token se introduce manualmente y se mantiene solo en memoria durante el MVP; nunca en código, URL, localStorage, logs ni fixtures. El catálogo se crea automáticamente tras el primer despliegue y reconcilia sitios existentes al arrancar. No existe login multiusuario ni SSE. Los timestamps del catálogo son metadatos; no implican métricas históricas. No usar datos de ejemplo en modo real.
 
 ### Entregables del especialista
 
@@ -178,3 +191,8 @@ Futuro: prototipo navegable y claramente etiquetado.
 
 **Referencia técnica:** [src/main.rs](../src/main.rs) y [README.md](../README.md) del código inicial v0.1. Este brief conserva el alcance de la versión Word; cualquier cambio posterior del backend debe contrastarse con el contrato antes de implementar.
 
+
+
+### Actualización de integración MVP
+
+El catálogo GAP-011 sustituye la lista local y permite autenticar sin slug de prueba. El filtro se aplica a páginas cargadas; los metadatos se editan en el resumen. Los endpoints legacy de historial, ZIP y rollback permanecen. El transporte Vite elimina solo su prefijo /api, por lo que /api/api/v1/projects llega a /api/v1/projects. Se comprueban Host y Origin originales antes de reescribir al upstream fijo. El wireframe y flujo v0.1 anteriores se conservan como diseño histórico.

@@ -1,49 +1,47 @@
-use axum::{
-    body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Extension, Path, Request, State},
-    http::{header, HeaderMap, Method, StatusCode},
-    middleware::{self, Next},
-    response::{IntoResponse, Response},
-    routing::{get, post},
-    Json, Router,
-};
-use serde_json::{json, Value};
+mod api;
+mod archive;
+mod catalog;
+mod config;
+mod gateway;
+mod observability;
+mod security;
+mod storage;
+
+use config::Config;
+use security::SecurityState;
+
+use axum::http::StatusCode;
 use std::{
-    fs::{self, OpenOptions},
-    io::{self, Cursor, Read},
-    path::{Component, Path as FsPath, PathBuf},
+    fs, io,
+    path::PathBuf,
     sync::{Arc, Mutex},
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tower::ServiceExt;
-use tower_http::services::ServeDir;
+use tokio::sync::RwLock;
 use uuid::Uuid;
 
-const MAX_UPLOAD: usize = 32 * 1024 * 1024;
-const MAX_UNPACKED: u64 = 128 * 1024 * 1024;
-const MAX_ENTRIES: usize = 5000;
-const MAX_ADMIN_IN_FLIGHT: usize = 4;
-type AdminPermit = Arc<OwnedSemaphorePermit>;
 type ApiError = (StatusCode, String);
-type ApiResult = Result<Json<Value>, ApiError>;
 
 #[derive(Clone)]
 struct AppState {
     root: PathBuf,
-    token: Arc<str>,
-    admission: Arc<Semaphore>,
+    catalog: catalog::Catalog,
+    security: SecurityState,
     storage_lock: Arc<Mutex<()>>,
+    release_lock: Arc<RwLock<()>>,
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
     (StatusCode::BAD_REQUEST, message.into())
 }
 fn internal(err: impl std::fmt::Display) -> ApiError {
-    eprintln!("storage error: {err}");
+    tracing::error!(event = "storage.operation.failed", error = %err);
     (StatusCode::INTERNAL_SERVER_ERROR, "storage error".into())
 }
 fn missing() -> ApiError {
-    (StatusCode::NOT_FOUND, "site or release not found".into())
+    (
+        StatusCode::NOT_FOUND,
+        "site, project or release not found".into(),
+    )
 }
 fn valid_site(site: &str) -> bool {
     !site.is_empty()
@@ -65,280 +63,100 @@ fn valid_release(id: &str) -> bool {
         .map(|u| u.to_string() == id)
         .unwrap_or(false)
 }
-fn authorized(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
-    let value = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok());
-    if value.and_then(|v| v.strip_prefix("Bearer ")) == Some(state.token.as_ref()) {
-        Ok(())
-    } else {
-        Err((StatusCode::UNAUTHORIZED, "invalid token".into()))
-    }
-}
-// Authenticate and admit requests before Axum extracts the potentially large body.
-async fn admin_guard(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
-    if let Err(error) = authorized(&state, request.headers()) {
-        return error.into_response();
-    }
-    let permit = match state.admission.clone().try_acquire_owned() {
-        Ok(permit) => Arc::new(permit),
-        Err(_) => {
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "administrative capacity reached",
-            )
-                .into_response();
-        }
-    };
-    request.extensions_mut().insert(permit);
-    next.run(request).await
-}
-
-fn current(site: &FsPath) -> io::Result<String> {
-    let id = fs::read_to_string(site.join("current"))?;
-    if valid_release(&id) {
-        Ok(id)
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid release pointer",
-        ))
-    }
-}
-fn activate(site: &FsPath, id: &str) -> io::Result<()> {
-    let temp = site.join(format!(".current-{}", Uuid::new_v4()));
-    fs::write(&temp, id)?;
-    if let Err(err) = fs::rename(&temp, site.join("current")) {
-        let _ = fs::remove_file(&temp);
-        return Err(err);
-    }
-    Ok(())
-}
-fn unpack(body: Bytes, target: &FsPath) -> Result<(), ApiError> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(body)).map_err(|_| bad("invalid ZIP"))?;
-    if archive.len() > MAX_ENTRIES {
-        return Err(bad("too many ZIP entries"));
-    }
-    let mut total = 0u64;
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(|_| bad("invalid ZIP entry"))?;
-        let relative = entry
-            .enclosed_name()
-            .ok_or_else(|| bad("unsafe ZIP path"))?;
-        if relative.as_os_str().is_empty()
-            || relative
-                .components()
-                .any(|c| !matches!(c, Component::Normal(_)))
-        {
-            return Err(bad("unsafe ZIP path"));
-        }
-        if let Some(mode) = entry.unix_mode() {
-            let kind = mode & 0o170000;
-            if kind != 0 && kind != 0o100000 && kind != 0o040000 {
-                return Err(bad("special files and symlinks are forbidden"));
-            }
-        }
-        let path = target.join(relative);
-        if entry.is_dir() {
-            fs::create_dir_all(path).map_err(internal)?;
-            continue;
-        }
-        let remaining = MAX_UNPACKED - total;
-        if entry.size() > remaining {
-            return Err(bad("unpacked ZIP exceeds limit"));
-        }
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(internal)?;
-        }
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|_| bad("duplicate or invalid ZIP path"))?;
-        let count = io::copy(&mut (&mut entry).take(remaining + 1), &mut out).map_err(internal)?;
-        if count > remaining {
-            return Err(bad("unpacked ZIP exceeds limit"));
-        }
-        total += count;
-    }
-    if !target.join("index.html").is_file() {
-        return Err(bad("index.html must be at the root of the ZIP"));
-    }
-    Ok(())
-}
-
-async fn health() -> Json<Value> {
-    Json(json!({"status": "ok"}))
-}
-
-async fn deploy(
-    State(state): State<AppState>,
-    Path(site): Path<String>,
-    Extension(permit): Extension<AdminPermit>,
-    body: Bytes,
-) -> ApiResult {
-    let path = site_path(&state, &site)?;
-    tokio::task::spawn_blocking(move || {
-        // Retain admission even if the HTTP client disconnects during blocking work.
-        let _permit = permit;
-        let _guard = state.storage_lock.lock().map_err(internal)?;
-        let id = Uuid::new_v4().to_string();
-        let releases = path.join("releases");
-        fs::create_dir_all(&releases).map_err(internal)?;
-        let staging = path.join(format!(".staging-{id}"));
-        fs::create_dir(&staging).map_err(internal)?;
-        let result = (|| {
-            unpack(body, &staging)?;
-            let release = releases.join(&id);
-            fs::rename(&staging, &release).map_err(internal)?;
-            if let Err(err) = activate(&path, &id) {
-                if let Err(cleanup) = fs::remove_dir_all(&release) {
-                    eprintln!("failed to clean unpublished release {id}: {cleanup}");
-                }
-                return Err(internal(err));
-            }
-            Ok(Json(json!({"site": site, "release": id, "url": format!("http://{site}.localhost:8081/")})))
-        })();
-        if result.is_err() { let _ = fs::remove_dir_all(&staging); }
-        result
-    }).await.map_err(internal)?
-}
-
-async fn history(
-    State(state): State<AppState>,
-    Path(site): Path<String>,
-    Extension(permit): Extension<AdminPermit>,
-) -> ApiResult {
-    let path = site_path(&state, &site)?;
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let _guard = state.storage_lock.lock().map_err(internal)?;
-        let active = current(&path).map_err(|err| {
-            if err.kind() == io::ErrorKind::NotFound {
-                missing()
-            } else {
-                internal(err)
-            }
-        })?;
-        let mut releases = Vec::new();
-        for entry in fs::read_dir(path.join("releases")).map_err(internal)? {
-            let entry = entry.map_err(internal)?;
-            let id = entry.file_name().to_string_lossy().into_owned();
-            if valid_release(&id) && entry.file_type().map_err(internal)?.is_dir() {
-                releases.push(id);
-            }
-        }
-        releases.sort();
-        Ok(Json(
-            json!({"site": site, "current": active, "releases": releases}),
-        ))
-    })
-    .await
-    .map_err(internal)?
-}
-
-async fn rollback(
-    State(state): State<AppState>,
-    Path((site, id)): Path<(String, String)>,
-    Extension(permit): Extension<AdminPermit>,
-) -> ApiResult {
-    let path = site_path(&state, &site)?;
-    if !valid_release(&id) {
-        return Err(bad("invalid release id"));
-    }
-    tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        let _guard = state.storage_lock.lock().map_err(internal)?;
-        if !path.join("releases").join(&id).join("index.html").is_file() {
-            return Err(missing());
-        }
-        activate(&path, &id).map_err(internal)?;
-        Ok(Json(json!({"site": site, "current": id})))
-    })
-    .await
-    .map_err(internal)?
-}
-
-async fn serve_site(State(state): State<AppState>, request: Request) -> Response {
-    if request.method() != Method::GET && request.method() != Method::HEAD {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
-    }
-    let host = request
-        .headers()
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let name = host.split(':').next().unwrap_or("").to_ascii_lowercase();
-    let Some(site) = name.strip_suffix(".localhost").filter(|s| valid_site(s)) else {
-        return (StatusCode::NOT_FOUND, "use http://<site>.localhost:8081/").into_response();
-    };
-    let path = state.root.join(site);
-    let id = match tokio::task::spawn_blocking({
-        let path = path.clone();
-        move || current(&path)
-    })
-    .await
+async fn shutdown_signal() {
+    #[cfg(unix)]
     {
-        Ok(Ok(id)) => id,
-        _ => return StatusCode::NOT_FOUND.into_response(),
-    };
-    let service = ServeDir::new(path.join("releases").join(id));
-    match service.oneshot(request).await {
-        Ok(response) => {
-            let mut response = response.map(Body::new);
-            response.headers_mut().insert(
-                header::X_CONTENT_TYPE_OPTIONS,
-                header::HeaderValue::from_static("nosniff"),
-            );
-            response.headers_mut().insert(
-                header::CACHE_CONTROL,
-                header::HeaderValue::from_static("no-cache"),
-            );
-            response
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .expect("failed to install SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = terminate.recv() => {},
         }
-        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
-}
 
-fn api_router(state: AppState) -> Router {
-    Router::new()
-        .route("/sites/{site}/deployments", post(deploy).get(history))
-        .route("/sites/{site}/rollback/{id}", post(rollback))
-        .route_layer(middleware::from_fn_with_state(state.clone(), admin_guard))
-        .route("/health", get(health))
-        .layer(DefaultBodyLimit::max(MAX_UPLOAD))
-        .with_state(state)
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let token = std::env::var("PAAS_TOKEN").unwrap_or_default();
-    if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err("set PAAS_TOKEN to at least 32 alphanumeric characters".into());
-    }
-    let root = PathBuf::from(std::env::var("PAAS_DATA_DIR").unwrap_or_else(|_| "data".into()));
+async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    observability::init();
+    tracing::info!(event = "process.started");
+    let config = Config::load()?;
+    let token = config.token;
+    let root = config.data_dir;
     fs::create_dir_all(&root)?;
+    let root = fs::canonicalize(root)?;
+    let _process_lock = storage::acquire_process_lock(&root).map_err(|err| {
+        if err.kind() == io::ErrorKind::WouldBlock {
+            io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "another local-paas process already owns PAAS_DATA_DIR",
+            )
+        } else {
+            err
+        }
+    })?;
+    let recovery = storage::recover_data_dir(&root)?;
+    tracing::info!(
+        event = "storage.recovery.completed",
+        removed_staging = recovery.removed_staging,
+        removed_pointer_temps = recovery.removed_pointer_temps,
+        invalid_sites = recovery.invalid_sites,
+    );
+    let catalog = catalog::Catalog::open(root.join("catalog.sqlite3")).await?;
+    let imported_sites = catalog.reconcile_filesystem(&root).await?;
+    tracing::info!(event = "catalog.reconciliation.completed", imported_sites,);
     let state = AppState {
-        root: fs::canonicalize(root)?,
-        token: Arc::from(token),
-        admission: Arc::new(Semaphore::new(MAX_ADMIN_IN_FLIGHT)),
+        root,
+        catalog,
+        security: SecurityState::new(token),
         storage_lock: Arc::new(Mutex::new(())),
+        release_lock: Arc::new(RwLock::new(())),
     };
-    let api = api_router(state.clone());
-    let gateway = Router::new().fallback(serve_site).with_state(state);
+    let api = api::api_router(state.clone());
+    let gateway = gateway::gateway_router(state.clone());
     let api_listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
     let gateway_listener = tokio::net::TcpListener::bind("127.0.0.1:8081").await?;
-    println!("API: http://localhost:8080 | sites: http://<site>.localhost:8081");
+    tracing::info!(
+        event = "server.listeners.bound",
+        api = "127.0.0.1:8080",
+        gateway = "127.0.0.1:8081"
+    );
     tokio::try_join!(
-        axum::serve(api_listener, api),
-        axum::serve(gateway_listener, gateway)
+        axum::serve(api_listener, api).with_graceful_shutdown(shutdown_signal()),
+        axum::serve(gateway_listener, gateway).with_graceful_shutdown(shutdown_signal())
     )?;
+    state.catalog.close().await;
+    tracing::info!(event = "process.stopped");
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::api::{api_router, MAX_UPLOAD};
+    use super::archive::{unpack, unpack_with_limit, MAX_ENTRIES, MAX_UNPACKED};
+    use super::gateway::gateway_router;
+    use super::storage::{
+        acquire_process_lock, collect_garbage, collect_garbage_with_limits, current,
+        directory_size, recover_data_dir,
+    };
     use super::*;
+    use axum::{
+        body::{Body, Bytes},
+        extract::Request,
+        http::{header, Method},
+    };
+    use serde_json::Value;
+    use std::fs::File;
+    use std::{
+        io::{Cursor, Write},
+        path::Path as FsPath,
+    };
+    use tower::ServiceExt;
     #[test]
     fn site_validation() {
         for value in ["demo", "app-1", "a"] {
@@ -373,14 +191,14 @@ mod tests {
     fn test_state(dir: &TestDir) -> AppState {
         AppState {
             root: dir.0.clone(),
-            token: Arc::from(TOKEN),
-            admission: Arc::new(Semaphore::new(MAX_ADMIN_IN_FLIGHT)),
+            catalog: catalog::Catalog::new(dir.0.join("catalog.sqlite3")).unwrap(),
+            security: SecurityState::new(TOKEN.to_owned()),
             storage_lock: Arc::new(Mutex::new(())),
+            release_lock: Arc::new(RwLock::new(())),
         }
     }
 
-    fn archive(files: &[(&str, &str)]) -> Bytes {
-        use std::io::Write;
+    fn archive_bytes(files: &[(&str, &str)]) -> Vec<u8> {
         let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, text) in files {
             writer
@@ -388,15 +206,257 @@ mod tests {
                 .unwrap();
             writer.write_all(text.as_bytes()).unwrap();
         }
+        writer.finish().unwrap().into_inner()
+    }
+
+    fn archive(files: &[(&str, &str)]) -> Bytes {
+        Bytes::from(archive_bytes(files))
+    }
+
+    fn many_entry_archive(count: usize) -> Bytes {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for index in 0..count {
+            writer
+                .start_file(
+                    format!("asset-{index}.txt"),
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+        }
         Bytes::from(writer.finish().unwrap().into_inner())
     }
 
+    fn central_entry_offset(bytes: &[u8], name: &str) -> usize {
+        let mut offset = 0;
+        while offset + 46 <= bytes.len() {
+            if &bytes[offset..offset + 4] == b"PK\x01\x02" {
+                let name_len =
+                    u16::from_le_bytes([bytes[offset + 28], bytes[offset + 29]]) as usize;
+                let extra_len =
+                    u16::from_le_bytes([bytes[offset + 30], bytes[offset + 31]]) as usize;
+                let comment_len =
+                    u16::from_le_bytes([bytes[offset + 32], bytes[offset + 33]]) as usize;
+                let end = offset + 46 + name_len + extra_len + comment_len;
+                if end > bytes.len() {
+                    break;
+                }
+                if &bytes[offset + 46..offset + 46 + name_len] == name.as_bytes() {
+                    return offset;
+                }
+                offset = end;
+            } else {
+                offset += 1;
+            }
+        }
+        panic!("central directory entry not found: {name}");
+    }
+
+    fn patch_entry_as_unix_type(bytes: &mut [u8], name: &str, mode: u32) {
+        let offset = central_entry_offset(bytes, name);
+        // Host OS = Unix; external attributes store st_mode in the high word.
+        bytes[offset + 5] = 3;
+        bytes[offset + 38..offset + 42].copy_from_slice(&(mode << 16).to_le_bytes());
+    }
+
+    fn patch_entry_crc(bytes: &mut [u8], name: &str, crc: u32) {
+        let offset = central_entry_offset(bytes, name);
+        bytes[offset + 16..offset + 20].copy_from_slice(&crc.to_le_bytes());
+    }
+
+    fn patch_entry_unpacked_size(bytes: &mut [u8], name: &str, size: u32) {
+        let offset = central_entry_offset(bytes, name);
+        bytes[offset + 24..offset + 28].copy_from_slice(&size.to_le_bytes());
+    }
+
+    fn patch_entry_name(bytes: &mut [u8], old: &str, new: &str) {
+        assert_eq!(old.len(), new.len());
+        let central = central_entry_offset(bytes, old);
+        let local = u32::from_le_bytes([
+            bytes[central + 42],
+            bytes[central + 43],
+            bytes[central + 44],
+            bytes[central + 45],
+        ]) as usize;
+        assert_eq!(&bytes[local..local + 4], b"PK\x03\x04");
+        let local_name_len = u16::from_le_bytes([bytes[local + 26], bytes[local + 27]]) as usize;
+        assert_eq!(local_name_len, old.len());
+        assert_eq!(
+            &bytes[local + 30..local + 30 + local_name_len],
+            old.as_bytes(),
+            "local ZIP header name must match the central directory entry"
+        );
+        bytes[local + 30..local + 30 + local_name_len].copy_from_slice(new.as_bytes());
+        bytes[central + 46..central + 46 + old.len()].copy_from_slice(new.as_bytes());
+    }
+
+    fn patch_central_entry_name(bytes: &mut [u8], old: &str, new: &str) {
+        assert_eq!(old.len(), new.len());
+        let central = central_entry_offset(bytes, old);
+        bytes[central + 46..central + 46 + old.len()].copy_from_slice(new.as_bytes());
+    }
+
+    fn inconsistent_header_archive() -> Vec<u8> {
+        let mut bytes = archive_bytes(&[("index.html", "content")]);
+        patch_central_entry_name(&mut bytes, "index.html", "other.html");
+        bytes
+    }
+
+    fn duplicate_path_archive() -> Vec<u8> {
+        let mut bytes = archive_bytes(&[("index.html", "first"), ("other.html", "second")]);
+        patch_entry_name(&mut bytes, "other.html", "index.html");
+        bytes
+    }
+
+    fn extracted_target(dir: &TestDir) -> PathBuf {
+        let target = dir.0.join("extract");
+        fs::create_dir(&target).unwrap();
+        target
+    }
+
+    fn create_test_release(site: &FsPath, content: &str, modified_secs: u64) -> String {
+        let id = Uuid::new_v4().to_string();
+        let release = site.join("releases").join(&id);
+        fs::create_dir_all(&release).unwrap();
+        fs::write(release.join("index.html"), content).unwrap();
+        File::open(&release)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(modified_secs),
+            ))
+            .unwrap();
+        id
+    }
+
+    fn set_test_current(site: &FsPath, id: &str) {
+        fs::create_dir_all(site).unwrap();
+        fs::write(site.join("current"), id).unwrap();
+    }
+
+    fn prepare_gateway_site(dir: &TestDir) {
+        let site = dir.0.join("demo");
+        let release = Uuid::new_v4().to_string();
+        let release_dir = site.join("releases").join(&release);
+        fs::create_dir_all(&release_dir).unwrap();
+        fs::write(release_dir.join("index.html"), "gateway-ok").unwrap();
+        fs::write(site.join("current"), release).unwrap();
+    }
+
+    fn gateway_request(host: &str) -> Request {
+        Request::builder()
+            .method(Method::GET)
+            .uri("/")
+            .header(header::HOST, host)
+            .body(Body::empty())
+            .unwrap()
+    }
+
     fn request(method: Method, uri: &str, body: Body, auth: bool) -> Request {
-        let mut builder = axum::http::Request::builder().method(method).uri(uri);
+        let mut builder = axum::http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, "127.0.0.1:8080");
         if auth {
             builder = builder.header(header::AUTHORIZATION, format!("Bearer {TOKEN}"));
         }
         builder.body(body).unwrap()
+    }
+
+    #[test]
+    fn process_lock_rejects_a_second_instance() {
+        let dir = TestDir::new();
+        let first = acquire_process_lock(&dir.0).unwrap();
+        let second = acquire_process_lock(&dir.0).unwrap_err();
+        assert_eq!(second.kind(), io::ErrorKind::WouldBlock);
+        drop(first);
+        let third = acquire_process_lock(&dir.0).unwrap();
+        drop(third);
+    }
+
+    #[test]
+    fn recovery_removes_abandoned_staging_and_pointer_temps() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let releases = site.join("releases");
+        fs::create_dir_all(&releases).unwrap();
+        let active = Uuid::new_v4().to_string();
+        let active_dir = releases.join(&active);
+        fs::create_dir(&active_dir).unwrap();
+        fs::write(active_dir.join("index.html"), "active").unwrap();
+        fs::write(site.join("current"), &active).unwrap();
+
+        let staging = site.join(format!(".staging-{}", Uuid::new_v4()));
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join("partial"), "incomplete").unwrap();
+        let pointer_temp = site.join(format!(".current-{}", Uuid::new_v4()));
+        fs::write(&pointer_temp, Uuid::new_v4().to_string()).unwrap();
+        let orphan = releases.join(Uuid::new_v4().to_string());
+        fs::create_dir(&orphan).unwrap();
+        fs::write(orphan.join("index.html"), "uncommitted").unwrap();
+
+        let report = recover_data_dir(&dir.0).unwrap();
+        assert_eq!(report.removed_staging, 1);
+        assert_eq!(report.removed_pointer_temps, 1);
+        assert_eq!(report.invalid_sites, 0);
+        assert!(!staging.exists());
+        assert!(!pointer_temp.exists());
+        assert!(orphan.join("index.html").exists());
+        assert_eq!(current(&site).unwrap(), active);
+    }
+
+    #[test]
+    fn recovery_never_guesses_an_active_release() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let releases = site.join("releases");
+        fs::create_dir_all(&releases).unwrap();
+        for contents in ["first", "second"] {
+            let release = releases.join(Uuid::new_v4().to_string());
+            fs::create_dir(&release).unwrap();
+            fs::write(release.join("index.html"), contents).unwrap();
+        }
+
+        let report = recover_data_dir(&dir.0).unwrap();
+        assert_eq!(report.invalid_sites, 0);
+        assert!(!site.join("current").exists());
+        assert_eq!(current(&site).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(fs::read_dir(&releases).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn recovery_keeps_corrupt_pointer_offline_without_rollback_guess() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let releases = site.join("releases");
+        fs::create_dir_all(&releases).unwrap();
+        let release = releases.join(Uuid::new_v4().to_string());
+        fs::create_dir(&release).unwrap();
+        fs::write(release.join("index.html"), "valid-but-not-selected").unwrap();
+        fs::write(site.join("current"), "not-a-release-id").unwrap();
+
+        let report = recover_data_dir(&dir.0).unwrap();
+        assert_eq!(report.invalid_sites, 1);
+        assert_eq!(
+            fs::read_to_string(site.join("current")).unwrap(),
+            "not-a-release-id"
+        );
+        assert_eq!(
+            current(&site).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
+    fn current_rejects_a_pointer_to_an_incomplete_release() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let release = Uuid::new_v4().to_string();
+        fs::create_dir_all(site.join("releases").join(&release)).unwrap();
+        fs::write(site.join("current"), &release).unwrap();
+
+        assert_eq!(
+            current(&site).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
     }
 
     #[tokio::test]
@@ -421,9 +481,10 @@ mod tests {
         let dir = TestDir::new();
         let state = test_state(&dir);
         let _held = state
+            .security
             .admission
             .clone()
-            .acquire_many_owned(MAX_ADMIN_IN_FLIGHT as u32)
+            .acquire_many_owned(security::MAX_ADMIN_IN_FLIGHT as u32)
             .await
             .unwrap();
         let api = api_router(state);
@@ -529,5 +590,678 @@ mod tests {
         assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(fs::read_dir(site.join("releases")).unwrap().count(), 0);
         assert!(site.join("current").is_dir());
+    }
+    #[test]
+    fn unpack_rejects_malformed_zip() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let error = unpack(Bytes::from_static(b"not a ZIP archive"), &target).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn unpack_requires_index_at_archive_root() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let error = unpack(archive(&[("nested/index.html", "nested")]), &target).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn unpack_rejects_file_directory_path_collisions() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let error = unpack(
+            archive(&[("index.html", "file"), ("index.html/child.txt", "child")]),
+            &target,
+        )
+        .unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn unpack_rejects_symlink_entries() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let mut bytes = archive_bytes(&[("index.html", "target")]);
+        patch_entry_as_unix_type(&mut bytes, "index.html", 0o120777);
+        let error = unpack(Bytes::from(bytes), &target).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert!(!target.join("index.html").exists());
+    }
+
+    #[test]
+    fn unpack_rejects_special_file_entries() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let mut bytes = archive_bytes(&[("index.html", "fifo")]);
+        patch_entry_as_unix_type(&mut bytes, "index.html", 0o010644);
+        let error = unpack(Bytes::from(bytes), &target).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert!(!target.join("index.html").exists());
+    }
+
+    #[test]
+    fn unpack_rejects_corrupt_entry_crc_as_client_error() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let mut bytes = archive_bytes(&[("index.html", "valid-content")]);
+        patch_entry_crc(&mut bytes, "index.html", 0);
+        let error = unpack(Bytes::from(bytes), &target).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert!(!target.join("index.html").exists());
+    }
+
+    #[test]
+    fn unpack_rejects_declared_unpacked_size_over_limit() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let mut bytes = archive_bytes(&[("index.html", "small")]);
+        patch_entry_unpacked_size(&mut bytes, "index.html", (MAX_UNPACKED + 1) as u32);
+        let error = unpack(Bytes::from(bytes), &target).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert!(!target.join("index.html").exists());
+    }
+
+    #[test]
+    fn unpack_rejects_too_many_entries_before_extraction() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let error = unpack(many_entry_archive(MAX_ENTRIES + 1), &target).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn unpack_streams_multi_megabyte_entry_to_disk() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let mut state = 0x1234_5678u32;
+        let mut payload = String::with_capacity(3 * 1024 * 1024);
+        for _ in 0..(3 * 1024 * 1024) {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            payload.push((b'a' + (state % 26) as u8) as char);
+        }
+        let bytes = archive_bytes(&[("index.html", &payload)]);
+        assert!(payload.len() > 16 * 1024);
+        assert!(bytes.len() > 16 * 1024);
+
+        unpack(Bytes::from(bytes), &target).unwrap();
+
+        let extracted = fs::read(target.join("index.html")).unwrap();
+        assert_eq!(extracted, payload.as_bytes());
+    }
+
+    #[test]
+    fn unpack_enforces_total_unpacked_limit_across_entries() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let bytes = archive(&[("index.html", "123456"), ("asset.bin", "abcdef")]);
+        let error = unpack_with_limit(bytes, &target, 10).unwrap_err();
+
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(fs::read(target.join("index.html")).unwrap(), b"123456");
+        assert!(!target.join("asset.bin").exists());
+    }
+
+    #[test]
+    fn unpack_rejects_duplicate_file_entries_without_overwriting() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let bytes = duplicate_path_archive();
+        let mut parsed = zip::ZipArchive::new(Cursor::new(bytes.clone())).unwrap();
+        assert!(
+            parsed.validate_header_consistency().is_err(),
+            "fixture must contain duplicate names"
+        );
+
+        let error = unpack(Bytes::from(bytes), &target).unwrap_err();
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn unpack_rejects_mismatched_local_and_central_names() {
+        let dir = TestDir::new();
+        let target = extracted_target(&dir);
+        let error = unpack(Bytes::from(inconsistent_header_archive()), &target).unwrap_err();
+
+        assert_eq!(error.0, StatusCode::BAD_REQUEST);
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn duplicate_archive_rejection_preserves_release_and_cleans_staging() {
+        let dir = TestDir::new();
+        let api = api_router(test_state(&dir));
+        let uri = "/sites/demo/deployments";
+        let good = api
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                uri,
+                Body::from(archive(&[("index.html", "good")])),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(good.status(), StatusCode::OK);
+
+        let site = dir.0.join("demo");
+        let active = current(&site).unwrap();
+        let rejected = api
+            .oneshot(request(
+                Method::POST,
+                uri,
+                Body::from(duplicate_path_archive()),
+                true,
+            ))
+            .await
+            .unwrap();
+
+        assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(current(&site).unwrap(), active);
+        assert_eq!(fs::read_dir(site.join("releases")).unwrap().count(), 1);
+        assert!(!fs::read_dir(&site).unwrap().any(|entry| entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".staging-")));
+    }
+
+    #[test]
+    fn directory_size_counts_files_and_rejects_symlinks() {
+        let dir = TestDir::new();
+        let release = dir.0.join("release");
+        fs::create_dir_all(release.join("assets")).unwrap();
+        fs::write(release.join("index.html"), "home").unwrap();
+        fs::write(release.join("assets/app.js"), "12345").unwrap();
+        assert_eq!(directory_size(&release).unwrap(), 9);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(dir.0.join("outside"), release.join("assets/link")).unwrap();
+            assert_eq!(
+                directory_size(&release).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+    }
+
+    #[test]
+    fn garbage_collection_retains_five_newest_releases_and_current() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let mut releases = Vec::new();
+        for second in 1..=6 {
+            releases.push(create_test_release(&site, "data", second));
+        }
+        set_test_current(&site, releases.last().unwrap());
+
+        let report = collect_garbage_with_limits(&dir.0, None, 5, u64::MAX, u64::MAX).unwrap();
+
+        assert_eq!(report.removed_releases, 1);
+        assert!(!site.join("releases").join(&releases[0]).exists());
+        assert!(site
+            .join("releases")
+            .join(releases.last().unwrap())
+            .exists());
+        assert_eq!(fs::read_dir(site.join("releases")).unwrap().count(), 5);
+        assert_eq!(current(&site).unwrap(), *releases.last().unwrap());
+    }
+
+    #[test]
+    fn garbage_collection_preserves_active_release_outside_retention_window() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let mut releases = Vec::new();
+        for second in 1..=6 {
+            releases.push(create_test_release(&site, "data", second));
+        }
+        set_test_current(&site, &releases[0]);
+
+        let report = collect_garbage_with_limits(&dir.0, None, 5, u64::MAX, u64::MAX).unwrap();
+
+        assert_eq!(report.removed_releases, 0);
+        assert!(site.join("releases").join(&releases[0]).exists());
+        assert_eq!(fs::read_dir(site.join("releases")).unwrap().count(), 6);
+    }
+
+    #[test]
+    fn garbage_collection_enforces_site_quota_without_removing_current() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let first = create_test_release(&site, "1234", 1);
+        let second = create_test_release(&site, "5678", 2);
+        let active = create_test_release(&site, "abcd", 3);
+        set_test_current(&site, &active);
+
+        let report = collect_garbage_with_limits(&dir.0, None, 5, 8, 100).unwrap();
+
+        assert_eq!(report.removed_releases, 1);
+        assert!(!site.join("releases").join(first).exists());
+        assert!(site.join("releases").join(second).exists());
+        assert!(site.join("releases").join(&active).exists());
+        assert!(!report.over_quota_sites.iter().any(|name| name == "demo"));
+        assert_eq!(current(&site).unwrap(), active);
+    }
+
+    #[test]
+    fn garbage_collection_enforces_host_quota_across_sites() {
+        let dir = TestDir::new();
+        let site_a = dir.0.join("alpha");
+        let site_b = dir.0.join("bravo");
+        let old_a = create_test_release(&site_a, "1111", 1);
+        let active_a = create_test_release(&site_a, "2222", 2);
+        let old_b = create_test_release(&site_b, "3333", 3);
+        let active_b = create_test_release(&site_b, "4444", 4);
+        set_test_current(&site_a, &active_a);
+        set_test_current(&site_b, &active_b);
+
+        let report = collect_garbage_with_limits(&dir.0, None, 5, 100, 12).unwrap();
+
+        assert_eq!(report.removed_releases, 1);
+        assert_eq!(report.host_usage_bytes, 12);
+        assert!(!report.host_over_quota);
+        assert!(!site_a.join("releases").join(old_a).exists());
+        assert!(site_a.join("releases").join(&active_a).exists());
+        assert!(site_b.join("releases").join(old_b).exists());
+        assert!(site_b.join("releases").join(&active_b).exists());
+    }
+
+    #[test]
+    fn garbage_collection_preserves_all_releases_when_current_is_invalid() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let first = create_test_release(&site, "first", 1);
+        let second = create_test_release(&site, "second", 2);
+        fs::write(site.join("current"), "not-a-release-id").unwrap();
+
+        let report = collect_garbage_with_limits(&dir.0, None, 1, 1, 1).unwrap();
+
+        assert_eq!(report.removed_releases, 0);
+        assert!(report.host_over_quota);
+        assert!(report.over_quota_sites.iter().any(|name| name == "demo"));
+        assert!(site.join("releases").join(first).exists());
+        assert!(site.join("releases").join(second).exists());
+    }
+
+    #[tokio::test]
+    async fn garbage_collection_keeps_an_already_open_gateway_file_readable() {
+        let dir = TestDir::new();
+        let state = test_state(&dir);
+        let site = dir.0.join("demo");
+        let old = create_test_release(&site, "old-response-body", 1);
+        set_test_current(&site, &old);
+
+        let response = gateway_router(state.clone())
+            .oneshot(gateway_request("demo.localhost:8081"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let mut newer = Vec::new();
+        for second in 2..=6 {
+            newer.push(create_test_release(&site, "new-response-body", second));
+        }
+        set_test_current(&site, newer.last().unwrap());
+
+        let root = state.root.clone();
+        let release_lock = state.release_lock.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guard = release_lock.blocking_write();
+            collect_garbage(&root, None).unwrap()
+        })
+        .await
+        .unwrap();
+
+        assert!(!site.join("releases").join(&old).exists());
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"old-response-body");
+    }
+
+    #[tokio::test]
+    async fn garbage_collection_waits_for_gateway_release_lease() {
+        let lock = Arc::new(RwLock::new(()));
+        let lease = lock.read().await;
+        let writer_lock = lock.clone();
+        let mut writer = tokio::spawn(async move {
+            let _guard = writer_lock.write().await;
+        });
+
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(25), &mut writer)
+                .await
+                .is_err(),
+            "GC writer must wait while a gateway request holds its read lease"
+        );
+        drop(lease);
+        tokio::time::timeout(std::time::Duration::from_secs(1), writer)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    fn bearer_token_comparison_checks_all_bytes_and_exact_length() {
+        assert!(security::constant_time_eq(
+            TOKEN.as_bytes(),
+            TOKEN.as_bytes()
+        ));
+        let mut wrong = TOKEN.as_bytes().to_vec();
+        let last = wrong.len() - 1;
+        wrong[last] ^= 1;
+        assert!(!security::constant_time_eq(TOKEN.as_bytes(), &wrong));
+        assert!(!security::constant_time_eq(
+            &TOKEN.as_bytes()[..TOKEN.len() - 1],
+            TOKEN.as_bytes()
+        ));
+    }
+
+    #[tokio::test]
+    async fn api_rejects_dns_rebinding_and_cross_origin_requests() {
+        let dir = TestDir::new();
+        let api = api_router(test_state(&dir));
+
+        let mut wrong_host = request(Method::GET, "/health", Body::empty(), false);
+        wrong_host.headers_mut().insert(
+            header::HOST,
+            header::HeaderValue::from_static("attacker.example:8080"),
+        );
+        let response = api.clone().oneshot(wrong_host).await.unwrap();
+        assert_eq!(response.status(), StatusCode::MISDIRECTED_REQUEST);
+
+        let mut wrong_origin = request(Method::GET, "/health", Body::empty(), false);
+        wrong_origin.headers_mut().insert(
+            header::ORIGIN,
+            header::HeaderValue::from_static("http://attacker.example"),
+        );
+        let response = api.clone().oneshot(wrong_origin).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let mut same_origin = request(Method::GET, "/health", Body::empty(), false);
+        same_origin.headers_mut().insert(
+            header::ORIGIN,
+            header::HeaderValue::from_static("http://127.0.0.1:8080"),
+        );
+        let response = api.oneshot(same_origin).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .unwrap(),
+            "nosniff"
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_rate_limit_returns_retry_after() {
+        let dir = TestDir::new();
+        let state = test_state(&dir);
+        {
+            let mut limit = state.security.rate_limit.lock().unwrap();
+            limit.requests = security::MAX_ADMIN_REQUESTS_PER_MINUTE;
+        }
+        let response = api_router(state)
+            .oneshot(request(Method::GET, "/usage", Body::empty(), true))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert!(response.headers().contains_key(header::RETRY_AFTER));
+    }
+
+    #[tokio::test]
+    async fn usage_and_gc_endpoints_require_authentication() {
+        let dir = TestDir::new();
+        let site = dir.0.join("demo");
+        let active = create_test_release(&site, "active", 1);
+        set_test_current(&site, &active);
+        let api = api_router(test_state(&dir));
+
+        let unauthorized = api
+            .clone()
+            .oneshot(request(Method::GET, "/usage", Body::empty(), false))
+            .await
+            .unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+        let usage_response = api
+            .clone()
+            .oneshot(request(Method::GET, "/usage", Body::empty(), true))
+            .await
+            .unwrap();
+        assert_eq!(usage_response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(usage_response.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["host_used_bytes"], 6);
+        assert_eq!(payload["host_quota_bytes"], storage::MAX_HOST_STORAGE_BYTES);
+        assert!(payload["free_bytes"].as_u64().unwrap() > 0);
+        assert_eq!(payload["reserved_free_bytes"], storage::MIN_FREE_DISK_BYTES);
+        assert_eq!(payload["sites"][0]["site"], "demo");
+
+        let unauthorized_gc = api
+            .clone()
+            .oneshot(request(Method::POST, "/gc", Body::empty(), false))
+            .await
+            .unwrap();
+        assert_eq!(unauthorized_gc.status(), StatusCode::UNAUTHORIZED);
+
+        let gc_response = api
+            .oneshot(request(Method::POST, "/gc", Body::empty(), true))
+            .await
+            .unwrap();
+        assert_eq!(gc_response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn gateway_serves_exact_local_authority() {
+        let dir = TestDir::new();
+        prepare_gateway_site(&dir);
+        let response = gateway_router(test_state(&dir))
+            .oneshot(gateway_request("demo.localhost:8081"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 1024)
+            .await
+            .unwrap();
+        assert_eq!(&body[..], b"gateway-ok");
+    }
+
+    #[tokio::test]
+    async fn gateway_rejects_host_confusion_and_unexpected_ports() {
+        let dir = TestDir::new();
+        prepare_gateway_site(&dir);
+        let gateway = gateway_router(test_state(&dir));
+        for host in [
+            "demo.localhost:8081.attacker",
+            "demo.localhost:8080",
+            "demo.localhost.evil:8081",
+            "user@demo.localhost:8081",
+            "demo.localhost:invalid",
+            "demo.localhost",
+            "demo.localhost:8082",
+        ] {
+            let response = gateway
+                .clone()
+                .oneshot(gateway_request(host))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "host: {host}");
+        }
+    }
+
+    #[tokio::test]
+    async fn project_catalog_api_tracks_deployments_and_updates_metadata() {
+        let dir = TestDir::new();
+        let state = test_state(&dir);
+        state.catalog.touch_site("alpha").await.unwrap();
+        state.catalog.touch_site("zeta").await.unwrap();
+        let api = api_router(state);
+
+        let unauthorized = api
+            .clone()
+            .oneshot(request(
+                Method::GET,
+                "/api/v1/projects",
+                Body::empty(),
+                false,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+
+        let deployed = api
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                "/sites/demo/deployments",
+                Body::from(archive(&[("index.html", "catalog-live")])),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(deployed.status(), StatusCode::OK);
+
+        let first_page = api
+            .clone()
+            .oneshot(request(
+                Method::GET,
+                "/api/v1/projects?limit=2",
+                Body::empty(),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(first_page.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(first_page.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["items"].as_array().unwrap().len(), 2);
+        assert_eq!(payload["items"][0]["slug"], "alpha");
+        assert_eq!(payload["items"][1]["slug"], "demo");
+        assert_eq!(payload["items"][1]["status"], "active");
+        assert_eq!(payload["items"][1]["release_count"], 1);
+        assert_eq!(payload["items"][1]["url"], "http://demo.localhost:8081/");
+        assert_eq!(payload["pagination"]["next_cursor"], "demo");
+
+        let second_page = api
+            .clone()
+            .oneshot(request(
+                Method::GET,
+                "/api/v1/projects?limit=2&cursor=demo",
+                Body::empty(),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(second_page.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(second_page.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["items"].as_array().unwrap().len(), 1);
+        assert_eq!(payload["items"][0]["slug"], "zeta");
+        assert!(payload["pagination"]["next_cursor"].is_null());
+
+        let patch = Request::builder()
+            .method(Method::PATCH)
+            .uri("/api/v1/projects/demo")
+            .header(header::HOST, "127.0.0.1:8080")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"display_name":"Demo application","description":"Managed by Local PaaS"}"#,
+            ))
+            .unwrap();
+        let updated = api.clone().oneshot(patch).await.unwrap();
+        assert_eq!(updated.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(updated.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["project"]["display_name"], "Demo application");
+        assert_eq!(payload["project"]["description"], "Managed by Local PaaS");
+
+        let get = api
+            .clone()
+            .oneshot(request(
+                Method::GET,
+                "/api/v1/projects/demo",
+                Body::empty(),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(get.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(get.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(payload["project"]["display_name"], "Demo application");
+
+        let clear_name = Request::builder()
+            .method(Method::PATCH)
+            .uri("/api/v1/projects/demo")
+            .header(header::HOST, "127.0.0.1:8080")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"display_name":""}"#))
+            .unwrap();
+        let cleared = api.oneshot(clear_name).await.unwrap();
+        assert_eq!(cleared.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(cleared.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let payload: Value = serde_json::from_slice(&body).unwrap();
+        assert!(payload["project"]["display_name"].is_null());
+        assert_eq!(payload["project"]["description"], "Managed by Local PaaS");
+    }
+
+    #[tokio::test]
+    async fn project_catalog_api_rejects_invalid_cursor_and_metadata() {
+        let dir = TestDir::new();
+        let state = test_state(&dir);
+        state.catalog.touch_site("demo").await.unwrap();
+        let api = api_router(state);
+
+        let invalid_cursor = api
+            .clone()
+            .oneshot(request(
+                Method::GET,
+                "/api/v1/projects?cursor=../escape",
+                Body::empty(),
+                true,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(invalid_cursor.status(), StatusCode::BAD_REQUEST);
+
+        let invalid_patch = Request::builder()
+            .method(Method::PATCH)
+            .uri("/api/v1/projects/demo")
+            .header(header::HOST, "127.0.0.1:8080")
+            .header(header::AUTHORIZATION, format!("Bearer {TOKEN}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(format!(
+                r#"{{"display_name":"{}"}}"#,
+                "x".repeat(81)
+            )))
+            .unwrap();
+        let response = api.oneshot(invalid_patch).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }
