@@ -27,4 +27,4 @@ El prefijo de transporte /api se elimina una sola vez en el proxy: /api/health �
 
 El filtro no busca en páginas aún no cargadas; usar Cargar más. La descripción y el nombre se pueden limpiar con cadenas vacías. El slug permanece inmutable. Un error de consulta no equivale a un catálogo vacío.
 
-Validación manual pendiente: token correcto/incorrecto, catálogo vacío y paginado, detalle, PATCH y persistencia, primer ZIP, actualización, ZIP rechazado, rollback, API detenida y timeout. No repetir automáticamente operaciones mutantes.
+Validación WSL2 confirmada por el operador (2026-12-09, f8fcd19): proxy HTTP 8/8, lectura 8/8, escritura 16/16, recuperación 6/6, persistencia tras restart. Rollback confirmado tras refrescar caché. Pendientes: timeout de mutaciones, catálogo vacío y más de 25 proyectos en UI, preview HTTP y robustez ante PATCH concurrentes/resultados inciertos. No repetir automáticamente operaciones mutantes. Ver docs/FRONTEND_IMPLEMENTATION.md.

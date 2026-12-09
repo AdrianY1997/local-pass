@@ -269,3 +269,24 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - Push confirmado: `83394b26a0e60559e73d5a663e172b3af9a715e5`, package.json y package-lock.json. CI Dashboard [48246310999](https://github.com/AdrianY1997/local-pass/actions/runs/48246310999) correcta.
 - Servicio backend systemd activo, health HTTP OK. No se ha modificado ni reiniciado el backend durante esta etapa.
 - Pendiente validar nueva CI con npm ci y auditorías, proxy HTTP real y flujos de navegador. ESLint 9.39.5 advierte deprecación; no bloquea las pruebas. No cerrar PR #1 ni etiquetar v0.2.0 todavía.
+
+## 2026-12-09 — validación funcional real del dashboard (PR #1)
+
+Versión probada: `f8fcd19`, WSL2, Vite en 127.0.0.1:5173, backend systemd en 8080 y gateway en 8081. Evidencia facilitada por el operador; no es ejecución directa del asistente.
+
+- CI final de código: [Dashboard 48246536695](https://github.com/AdrianY1997/local-pass/actions/runs/48246536695) y [Rust 48246536804](https://github.com/AdrianY1997/local-pass/actions/runs/48246536804), success; npm ci y auditorías incluidas en Dashboard.
+- Proxy HTTP: health 200, sin token 401, token incorrecto 401, Host externo 403 en Vite (respuesta explícita de allowedHosts), Host externo 421 en Rust, Origin externo 403, same-origin 200, catálogo autenticado 200 con siete sitios. No se relajó ninguna protección.
+- Navegador, lectura 8/8: login correcto/incorrecto, resumen, listado, filtro, detalle, historial y enlace gateway.
+- Navegador, escritura 16/16: primer ZIP, catálogo de ocho sitios, metadatos, recarga con nueva sesión, actualización ZIP, historial de dos releases, rechazo ZIP sin index.html, versión activa intacta tras rechazo, rollback y contenido v1 confirmado tras refrescar caché. No se modificaron los siete sitios previos.
+- Persistencia tras restart: proyecto `dashboard-smoke-1796800493`, nombre Dashboard Smoke Test, descripción Validación funcional del dashboard, dos releases, 64 bytes, current `3eecefad-c988-44c6-930d-79fdea2b90dc`. JSON de detalle e historial idénticos antes/después; systemd activo, health OK, gateway devolvió `<h1>Local PaaS - Version 1</h1>`.
+- Stop/start y recuperación en navegador 6/6: desconexión detectada, mensaje comprensible, catálogo no confundido con vacío, recuperación de conexión, ocho sitios, metadatos e historial disponibles.
+- No se han probado específicamente timeout con resultado de mutación incierto, catálogo realmente vacío, paginación de más de 25 proyectos en UI ni proxy de preview 4173 mediante HTTP real. No confundir las pruebas unitarias con esa evidencia manual.
+
+### Revisión final: pendientes antes de recomendar merge
+
+- `ProjectMetadata.save` envía los dos campos incluso si solo se editó uno; `Catalog::update_project` lee la fila antes de escribir ambos campos. PATCH concurrentes pueden perder cambios de campos omitidos. Recomendación: actualización SQL atómica y PATCH selectivo; probar concurrencia y preservación de campos.
+- `DeployDialog.publish` solo clasifica como inciertos los errores no ApiError y status 0; también puede existir resultado incierto ante 5xx o respuesta 2xx ilegible. Rollback y PATCH permiten nuevos intentos sin reconciliación confirmada. Reforzar tratamiento de resultados ambiguos y bloqueo de reenvío, con tests de timeout; no reintentar automáticamente mutaciones.
+- Gateway ya emite Cache-Control: no-cache. El operador confirmó v1 tras refrescar caché. Revisar validadores condicionales (por ejemplo Last-Modified/304 entre releases) y política de caché con prueba específica; causa exacta del episodio no medida. No se cambia gateway en esta revisión.
+- ESLint 9.39.5 está deprecado; mantenimiento diferido. Mantener loopback, no publicar a Internet.
+
+PR #1 permanece Draft. No se modifica código funcional en este registro, no se fusiona ni etiqueta v0.2.0. GAP-013 separado sigue sin iniciar.
