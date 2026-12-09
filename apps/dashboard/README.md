@@ -10,13 +10,15 @@ React + TypeScript + Vite. Prototipo local de un operador, conectado al catálog
 
 ## WSL2
 
-El backend systemd debe estar activo en 127.0.0.1:8080. Node.js 22 recomendado.
+El backend systemd debe estar activo en 127.0.0.1:8080. Node.js 22.12+ de la rama 22 LTS recomendado; Vitest 5 exige `^22.12.0 || ^24.0.0 || >=26.0.0`.
 
-    npm install
+    npm ci
     npm run typecheck
     npm run lint
     npm test
     npm run build
+    npm audit
+    npm audit --omit=dev
     npm run dev
 
 Abrir http://127.0.0.1:5173. Introducir el token local manualmente; no guardarlo en .env. `npm run preview` usa 127.0.0.1:4173 después del build.

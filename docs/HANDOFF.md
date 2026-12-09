@@ -90,3 +90,8 @@ GAP-010 ya está integrado en `main`. El servicio usa `/var/lib/local-paas/deplo
 ## Reanudación — integración del dashboard (PR #1)
 
 Se retoma el prototipo existente en `feat/dashboard-prototype` sobre `main` con GAP-011 integrado. Catálogo real, metadatos, proxy local y pruebas de cliente. CI y validación de navegador WSL2 pendientes; PR permanece Draft. No instalar ni modificar systemd por esta etapa. GAP-013 como trabajo separado permanece sin iniciar, conforme al alcance acordado.
+
+
+### WSL2 — dependencias del dashboard verificadas (2026-12-09)
+
+Worktree independiente `~/projects/local-paas-dashboard-test`; preservar `apps/` del checkout original. Node 22.23.5/npm 10.9.9. Commit `83394b2` subido: React Router DOM 7.18.7, Vitest 5.1.2 y lockfile. Operador confirmó npm ci, typecheck, lint, 25/25, build y auditorías completa/producción con 0 vulnerabilidades. CI de dashboard aprobada para ese commit. Se configura npm ci y auditoría en CI y se alinea engines.node con Vitest. Pendiente validar proxy real y navegador contra systemd; no arrancar otro backend en 8080/8081. PR #1 sigue Draft; GAP-013 separado sin iniciar.

@@ -57,3 +57,13 @@ Integraciones GitHub/webhooks, infraestructura/telemetría, dominios/TLS, variab
 El catálogo remoto sustituye la lista local; no se hace una solicitud de historial por cada tarjeta. Listado paginado, filtro de páginas cargadas, detalle y PATCH de nombre/descripción. Login mediante catálogo autenticado, incluso vacío. Deploy/rollback refrescan detalle, historial y listado. El proxy fija el destino loopback y comprueba Host/Origin antes de reescribirlos; el prefijo /api de transporte se elimina exactamente una vez. No se modifican Rust ni sus protecciones. Se añaden pruebas del cliente API y política del proxy. CI y validación manual WSL2 pendientes para esta revisión. La sección inicial documenta el prototipo histórico, no el estado actual.
 
 - Primer CI de integración (`48237838326`): typecheck detectó ausencia de tipos Node.js para el proxy. Se añade `@types/node` y se valida Host/Origin original antes de normalizar Origin en middleware; se rechazan cabeceras duplicadas. Nueva CI pendiente.
+
+## 2026-12-09 — dependencias y reproducibilidad
+
+- CI de la corrección del proxy `61cd6f9`: Dashboard [48237986591](https://github.com/AdrianY1997/local-pass/actions/runs/48237986591) y Rust [48237986589](https://github.com/AdrianY1997/local-pass/actions/runs/48237986589) correctas.
+- WSL2 en worktree independiente: Node 22.23.5, npm 10.9.9. Auditoría inicial: 5 vulnerabilidades, incluidas 2 críticas en el árbol de desarrollo.
+- React Router DOM actualizado explícitamente a 7.18.7 y Vitest a 5.1.2; Vite permanece en 7.3.8. Sin `--force` ni `--legacy-peer-deps`.
+- Operador confirmó `npm ci`, typecheck, lint, 25/25 tests, build, diff --check y ambas auditorías con 0 vulnerabilidades reportadas. Commit `83394b2` subido con package.json y package-lock.json. CI Dashboard [48246310999](https://github.com/AdrianY1997/local-pass/actions/runs/48246310999) aprobada.
+- Se alinea engines.node con Vitest 5 y se sincroniza la misma restricción en la raíz del lockfile. CI usa npm ci y audita dependencias completas y de producción; resultado de esta configuración pendiente de nueva ejecución.
+- ESLint 9.39.5 emite aviso de deprecación; actualización de tooling pendiente, no se cambia en este lote.
+- Backend systemd activo y health correcto según el operador. Pendiente: prueba del proxy real y flujos de navegador. PR #1 permanece Draft.

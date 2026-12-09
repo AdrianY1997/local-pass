@@ -37,4 +37,4 @@ Objetivo: PaaS propia, con núcleo en Rust, primero en WSL2 y después Linux ded
 
 Consultar [GAPS.md](GAPS.md) para los identificadores y criterios de cierre, [HANDOFF.md](HANDOFF.md) para reanudar, y [FRONTEND_DESIGN.md](FRONTEND_DESIGN.md) para el contrato de diseño. La próxima versión sigue siendo v0.2.0; no etiquetar una release hasta verificar sus criterios.
 
-- Integración del MVP dashboard en PR #1: en curso sobre el catálogo GAP-011; pruebas frontend y validación manual pendientes. No etiquetar v0.2.0 todavía.
+- Integración del MVP dashboard en PR #1: en curso sobre el catálogo GAP-011; compilación y 25/25 tests WSL2 aprobados, npm ci reproducible y 0 vulnerabilidades reportadas; pendiente CI con nueva configuración y validación funcional proxy/navegador. No etiquetar v0.2.0 todavía.

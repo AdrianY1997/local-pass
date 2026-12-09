@@ -259,3 +259,13 @@ Esta prueba valida reinicio del proceso, no reinicio de WSL/host ni corte eléct
 - CI pre-merge para HEAD `09f48b0`: [run 47994373189](https://github.com/AdrianY1997/local-pass/actions/runs/47994373189), success.
 - CI post-merge para el commit `069221b`: [run 47994795976](https://github.com/AdrianY1997/local-pass/actions/runs/47994795976); estaba en ejecución al registrar esta nota.
 - GAP-011 queda integrado y cerrado con alcance acotado. GAP-013 permanece NO INICIADO, sin rama, commits ni implementación.
+
+
+## 2026-12-09 — dashboard, compilación y dependencias en WSL2
+
+- PR #1, rama `feat/dashboard-prototype`. Operador usa worktree independiente, sin modificar `apps/` del checkout anterior.
+- Commit `61cd6f9`: CI frontend y Rust verde. WSL2: Node 22.23.5, npm 10.9.9, typecheck/lint/25 tests/build correctos. Auditoría inicial reportó 5 vulnerabilidades (2 moderadas, 1 alta, 2 críticas).
+- Actualización explícita de React Router DOM 7.18.7 y Vitest 5.1.2, sin forzar resolución. Operador confirmó instalación reproducible mediante npm ci, typecheck, lint, 25/25 tests, build, git diff --check, npm audit y npm audit --omit=dev con 0 vulnerabilidades.
+- Push confirmado: `83394b26a0e60559e73d5a663e172b3af9a715e5`, package.json y package-lock.json. CI Dashboard [48246310999](https://github.com/AdrianY1997/local-pass/actions/runs/48246310999) correcta.
+- Servicio backend systemd activo, health HTTP OK. No se ha modificado ni reiniciado el backend durante esta etapa.
+- Pendiente validar nueva CI con npm ci y auditorías, proxy HTTP real y flujos de navegador. ESLint 9.39.5 advierte deprecación; no bloquea las pruebas. No cerrar PR #1 ni etiquetar v0.2.0 todavía.
